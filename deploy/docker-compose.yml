@@ -1,16 +1,23 @@
 # Freqtrade 24/7 on Binance with Telegram notifications.
-# Usage: cp .env.example .env  (fill it)  ->  docker compose up -d
+# Same file for your own machine and for a VPS:
+#   cp .env.example .env  (fill it)  ->  docker compose up -d
+# Switches (all in .env):
+#   DRY_RUN=false              -> trade with real money
+#   COMPOSE_PROFILES=https     -> also start Caddy: HTTPS + IP allowlist for the API (VPS only)
 services:
   freqtrade:
     image: freqtradeorg/freqtrade:stable
     container_name: freqtrade
     restart: unless-stopped
+    # Run from user_data so Freqtrade's default DB names land there:
+    # tradesv3.dryrun.sqlite in dry-run, tradesv3.sqlite live (kept apart automatically).
+    working_dir: /freqtrade/user_data
     volumes:
       - "./user_data:/freqtrade/user_data"
-    # FreqUI / REST API, bound to localhost only. Use an SSH tunnel to reach it.
+    # REST API / FreqUI, bound to localhost only. Reach it remotely via SSH tunnel or the https profile.
     ports:
-      - "127.0.0.1:8080:8080"
-    # Optional extra FREQTRADE__* overrides (e.g. FreqUI) are read straight from .env
+      - "127.0.0.1:${API_PORT:-8080}:8080"
+    # Optional extra FREQTRADE__* overrides are read straight from .env
     env_file:
       - path: .env
         required: false
@@ -24,3 +31,44 @@ services:
       FREQTRADE__STAKE_AMOUNT: "${STAKE_AMOUNT:-20}"
       FREQTRADE__MAX_OPEN_TRADES: "${MAX_OPEN_TRADES:-3}"
       FREQTRADE__DRY_RUN_WALLET: "${DRY_RUN_WALLET:-1000}"
+      FREQTRADE__API_SERVER__ENABLED: "true"
+      FREQTRADE__API_SERVER__USERNAME: "${API_USERNAME:-freqtrader}"
+      FREQTRADE__API_SERVER__PASSWORD: "${API_PASSWORD:?Set API_PASSWORD in .env (openssl rand -hex 16)}"
+      FREQTRADE__API_SERVER__JWT_SECRET_KEY: "${API_JWT_SECRET:?Set API_JWT_SECRET in .env (openssl rand -hex 32)}"
+      FREQTRADE__API_SERVER__WS_TOKEN: "${API_JWT_SECRET}"
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+    command: >
+      trade
+      --userdir /freqtrade/user_data
+      --logfile /freqtrade/user_data/logs/freqtrade.log
+      --config /freqtrade/user_data/config.json
+      --strategy SafeSampleStrategy
+
+  # VPS only: HTTPS reverse proxy in front of the API, restricted to API_ALLOWED_IPS.
+  # Enable with COMPOSE_PROFILES=https in .env, and set API_DOMAIN + API_ALLOWED_IPS (Caddy refuses to start
+  # without them). Needs a domain pointing at the VPS and ports 80/443 open.
+  caddy:
+    image: caddy:2
+    profiles: ["https"]
+    container_name: freqtrade-caddy
+    restart: unless-stopped
+    depends_on:
+      - freqtrade
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      API_DOMAIN: "${API_DOMAIN:-}"
+      API_ALLOWED_IPS: "${API_ALLOWED_IPS:-}"
+    volumes:
+      - "./caddy/Caddyfile:/etc/caddy/Caddyfile:ro"
+      - "caddy_data:/data"
+      - "caddy_config:/config"
+
+volumes:
+  caddy_data:
+  caddy_config:

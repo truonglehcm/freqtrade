@@ -8,6 +8,9 @@ Thư mục này chứa mọi thứ để chạy bot liên tục bằng Docker:
 | `.env.example` | Mẫu biến môi trường (API key Binance, Telegram, giới hạn rủi ro) |
 | `user_data/config.json` | Cấu hình bot, **không chứa secret** |
 | `user_data/strategies/SafeSampleStrategy.py` | Strategy mẫu + các lớp bảo vệ (protections) |
+| `bot` / `bot.cmd` | Lệnh để anh hoặc Claude xem trạng thái, vào/thoát lệnh qua REST API |
+| `CLAUDE.md` | Quy tắc cho Claude khi điều khiển bot |
+| `caddy/Caddyfile` | HTTPS + giới hạn IP cho API khi chạy trên VPS (tuỳ chọn) |
 
 > ⚠️ Mặc định bot chạy **dry-run** (giao dịch giả lập, không đặt lệnh thật). Strategy mẫu chỉ để kiểm tra hệ thống chạy đúng, **không phải** chiến lược đã được chứng minh có lãi.
 
@@ -18,6 +21,28 @@ Thư mục này chứa mọi thứ để chạy bot liên tục bằng Docker:
 - Stoploss cứng -8%, đặt luôn trên sàn Binance (`stoploss_on_exchange`), nên vẫn có hiệu lực nếu bot bị tắt.
 - Protections: nghỉ 30 phút sau mỗi lệnh trên cùng cặp; 3 lần dính stoploss trong 6h → dừng toàn bộ 6h; drawdown > 10% trong 48h → dừng 12h; cặp lỗ 2 lệnh liên tiếp → khoá cặp đó 12h.
 - Danh sách cặp: top 20 theo volume, lọc bỏ coin mới niêm yết, spread cao, stablecoin, token đòn bẩy.
+
+## Hai cách bot vào lệnh
+
+1. **Tự động 24/7**: strategy kỹ thuật tự quét thị trường mỗi 5 giây, tự vào và thoát lệnh.
+2. **Anh + Claude**: anh hỏi Claude (Claude Desktop trên máy anh) phân tích, Claude xem trạng thái bot,
+   nến và chỉ báo qua lệnh `./bot`, rồi vào hoặc thoát lệnh khi anh đồng ý. Khi chạy tiền thật,
+   lệnh vào/thoát luôn cần anh xác nhận.
+
+Hai cách chạy song song trên cùng một bot. Claude chỉ hoạt động khi anh mở chat; phần tự động không phụ thuộc Claude.
+
+## Chạy trên máy anh trước, lên VPS chỉ cần đổi cờ
+
+Cùng một `docker-compose.yml` cho cả hai nơi. Khác nhau chỉ ở file `.env`:
+
+| Cờ trong `.env` | Máy anh (thử) | VPS (24/7) |
+|---|---|---|
+| `DRY_RUN` | `true` | `true` khi mới lên, `false` khi đã sẵn sàng chạy tiền thật |
+| `COMPOSE_PROFILES` | để trống | để trống (dùng SSH tunnel), hoặc `https` để mở API qua HTTPS |
+| `API_DOMAIN`, `API_ALLOWED_IPS` | để trống | chỉ cần khi `COMPOSE_PROFILES=https` |
+| `BINANCE_API_*` | để trống khi dry-run | key đã giới hạn IP của VPS |
+
+Database tự tách: dry-run ghi vào `user_data/tradesv3.dryrun.sqlite`, tiền thật ghi vào `user_data/tradesv3.sqlite`.
 
 ## 1. Chuẩn bị
 
@@ -36,7 +61,26 @@ Thư mục này chứa mọi thứ để chạy bot liên tục bằng Docker:
 - 1 vCPU, 1–2 GB RAM, Ubuntu 22.04/24.04 là đủ (khoảng 5–6 USD/tháng: Hetzner, Vultr, DigitalOcean, Contabo...).
 - Chọn vùng gần sàn như Tokyo, Singapore hoặc Frankfurt. **Không dùng vùng Mỹ**: Binance.com chặn IP Mỹ.
 
-## 2. Cài đặt trên VPS
+## 2a. Chạy thử trên máy anh
+
+1. Cài [Docker Desktop](https://www.docker.com/products/docker-desktop/) (Windows/macOS) và Git.
+2. Mở Terminal (Windows: PowerShell):
+   ```bash
+   git clone https://github.com/truonglehcm/freqtrade.git
+   cd freqtrade/deploy
+   cp .env.example .env        # Windows PowerShell: copy .env.example .env
+   ```
+3. Mở `.env`, điền `TELEGRAM_TOKEN`, `TELEGRAM_CHAT_ID`, `API_PASSWORD` (chuỗi ngẫu nhiên) và
+   `API_JWT_SECRET` (chuỗi ngẫu nhiên **ít nhất 32 ký tự**). Tạo nhanh: `openssl rand -hex 32`.
+4. `docker compose up -d`. Telegram sẽ báo *"Bot started"* trong vòng 1 phút.
+5. Kiểm tra: `./bot status` (Windows PowerShell: `.\bot status`). FreqUI: mở http://127.0.0.1:8080, đăng nhập bằng `API_USERNAME` / `API_PASSWORD`.
+
+### Để Claude điều khiển bot trên máy anh
+Trong Claude Desktop, cho Claude truy cập thư mục `freqtrade/deploy` (Remote Control hoặc chia sẻ thư mục).
+Claude đọc `CLAUDE.md` rồi dùng `./bot` để xem trạng thái, phân tích nến, và vào/thoát lệnh khi anh bảo.
+Ví dụ anh nhắn: *"xem bot đang có lệnh nào, phân tích ETH/USDT, nếu đẹp thì vào 20 USDT"*.
+
+## 2b. Lên VPS 24/7
 
 ```bash
 # Docker
@@ -47,10 +91,9 @@ sudo usermod -aG docker $USER && newgrp docker
 git clone https://github.com/truonglehcm/freqtrade.git
 cd freqtrade/deploy
 
-# Secrets
-cp .env.example .env
+# Secrets: chép nội dung .env từ máy anh sang (hoặc tạo lại), rồi khoá quyền
+nano .env
 chmod 600 .env
-nano .env      # điền TELEGRAM_TOKEN, TELEGRAM_CHAT_ID (BINANCE_* có thể để trống khi dry-run)
 
 # Chạy
 docker compose up -d
@@ -59,8 +102,20 @@ docker compose logs -f     # Ctrl+C để thoát xem log, bot vẫn chạy
 
 Nếu đúng, Telegram sẽ nhận tin *"Bot started"* trong vòng 1 phút. Bot tự chạy lại khi VPS khởi động lại (`restart: unless-stopped`).
 
+### Claude làm việc với bot trên VPS
+Cách an toàn nhất (khuyên dùng): Claude chạy lệnh qua SSH từ máy anh, API không mở ra internet:
+```bash
+ssh user@IP_VPS "cd freqtrade/deploy && ./bot status"
+```
+
+Muốn gọi API trực tiếp qua HTTPS (ví dụ xem FreqUI trên điện thoại):
+1. Trỏ tên miền (A record) về IP VPS, mở cổng 80 và 443.
+2. Trong `.env`: `COMPOSE_PROFILES=https`, `API_DOMAIN=bot.ten-mien-cua-anh.com`,
+   `API_ALLOWED_IPS="IP_nha_anh IP_4G_cua_anh"`.
+3. `docker compose up -d`. Caddy tự lấy chứng chỉ HTTPS; IP không nằm trong danh sách nhận lỗi 403.
+
 ### Lệnh Telegram hay dùng
-`/status` lệnh đang mở · `/profit` tổng lãi/lỗ · `/daily` theo ngày · `/balance` số dư · `/performance` theo cặp · `/stop` dừng vào lệnh mới · `/start` chạy lại · `/forceexit <id|all>` đóng lệnh · `/help`.
+`/status` lệnh đang mở · `/profit` tổng lãi/lỗ · `/daily` theo ngày · `/balance` số dư · `/performance` theo cặp · `/stopentry` dừng vào lệnh mới · `/stop` dừng bot · `/start` chạy lại · `/forceenter BTC/USDT` vào lệnh · `/forceexit <id|all>` đóng lệnh · `/help`.
 
 ## 3. Chuyển sang giao dịch thật
 
@@ -68,12 +123,7 @@ Chỉ làm sau khi đã chạy dry-run ít nhất 1–2 tuần và kết quả c
 
 1. Điền `BINANCE_API_KEY`, `BINANCE_API_SECRET` vào `.env`.
 2. Đổi `DRY_RUN=false`. Kiểm tra lại `STAKE_AMOUNT` và `MAX_OPEN_TRADES` theo số vốn anh chấp nhận mất.
-3. Database dry-run và live nên tách riêng:
-   ```bash
-   docker compose down
-   mv user_data/tradesv3.sqlite user_data/tradesv3.dryrun.sqlite
-   docker compose up -d
-   ```
+3. `docker compose up -d`. Lịch sử dry-run giữ nguyên trong `tradesv3.dryrun.sqlite`, lệnh thật ghi vào `tradesv3.sqlite`.
 4. Tin nhắn khởi động trên Telegram phải ghi rõ chế độ **live** (không còn dry-run).
 
 Muốn tắt khẩn cấp: gửi `/stopentry` hoặc `/stop` trên Telegram, hoặc `docker compose down` (stoploss trên sàn vẫn giữ).
@@ -84,7 +134,7 @@ Muốn tắt khẩn cấp: gửi `/stopentry` hoặc `/stop` trên Telegram, ho�
 docker compose pull && docker compose up -d   # cập nhật Freqtrade
 docker compose restart                         # sau khi sửa config.json
 docker compose logs --tail 200                 # xem log
-cp user_data/tradesv3.sqlite ~/backup-$(date +%F).sqlite   # sao lưu lịch sử lệnh
+cp user_data/tradesv3*.sqlite ~/   # sao lưu lịch sử lệnh
 ```
 
 ### Backtest trước khi đổi strategy
@@ -95,16 +145,16 @@ docker compose run --rm freqtrade backtesting --config /freqtrade/user_data/conf
   --strategy SafeSampleStrategy --timerange 20250101- --pairs BTC/USDT ETH/USDT SOL/USDT
 ```
 
-### FreqUI (giao diện web, tuỳ chọn)
-Bỏ comment các dòng `FREQTRADE__API_SERVER__*` trong `.env` (tạo mật khẩu bằng `openssl rand -hex 32`), `docker compose up -d`, rồi từ máy anh mở tunnel:
+### FreqUI trên VPS qua SSH tunnel
+Từ máy anh:
 ```bash
 ssh -L 8080:127.0.0.1:8080 user@IP_VPS
 ```
 và vào http://127.0.0.1:8080. Cổng chỉ mở trên localhost của VPS, không lộ ra internet.
 
-## 5. Chạy trên máy của anh (không thuê VPS)
+## 5. Chạy lâu dài trên máy anh thay vì VPS?
 
-Cài Docker Desktop, làm giống bước 2 trong thư mục `deploy`. Lưu ý: máy phải bật 24/7, không ngủ, mạng ổn định, và IP nhà thường thay đổi nên khó whitelist IP trên Binance. VPS vẫn là lựa chọn tốt hơn cho chạy thật.
+Được, nhưng máy phải bật 24/7, không ngủ, mạng ổn định, và IP nhà thường thay đổi nên khó giới hạn IP cho key Binance. Với tiền thật, VPS vẫn tốt hơn.
 
 ## Bảo mật
 
