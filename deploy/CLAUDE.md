@@ -14,6 +14,19 @@ which calls the bot's REST API inside the container. Never print or copy values 
 ./bot logs            # recent bot log lines
 ```
 
+## Live order flow (do freely)
+```
+./flow                      # all pairs: flow score, regime, CVD, whales, liquidations, OI, funding, book
+./flow GRVT                 # one pair + last whale trades and liquidations
+./flow BTW --history 60     # last 60 one-minute snapshots
+./flow GRVT --json          # every field
+```
+- flow_score in [-1, 1]: positive = buyers in control (taker CVD, whale trades, book imbalance, liquidations).
+- regime: PUMP_NEW_LONGS, SHORT_SQUEEZE, DISTRIBUTION (price up but takers/whales selling, typical of a
+  team unloading), DUMP_NEW_SHORTS, LONG_FLUSH, ACCUMULATION, NEUTRAL.
+- When analysing, combine ./flow with `./bot pair_candles <pair> 5m`, state the numbers you rely on, and
+  say when data is stale. This is market microstructure, not on-chain wallet tracking.
+
 ## Actions (change the bot)
 ```
 ./bot forceenter GRVT/USDT:USDT long stake_amount=20   # or: short

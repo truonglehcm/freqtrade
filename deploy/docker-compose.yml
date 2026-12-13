@@ -37,6 +37,8 @@ services:
       FREQTRADE__API_SERVER__PASSWORD: "${API_PASSWORD:?Set API_PASSWORD in .env (openssl rand -hex 16)}"
       FREQTRADE__API_SERVER__JWT_SECRET_KEY: "${API_JWT_SECRET:?Set API_JWT_SECRET in .env (openssl rand -hex 32)}"
       FREQTRADE__API_SERVER__WS_TOKEN: "${API_JWT_SECRET}"
+    depends_on:
+      - flow
     logging:
       driver: json-file
       options:
@@ -47,7 +49,26 @@ services:
       --userdir /freqtrade/user_data
       --logfile /freqtrade/user_data/logs/freqtrade.log
       --config /freqtrade/user_data/config.json
-      --strategy SafeSampleStrategy
+      --strategy ${STRATEGY:-FlowStrategy}
+
+  # Live order-flow monitor (Binance public data, no API key): CVD, whales, liquidations, OI,
+  # funding, long/short ratios, order book. Writes user_data/flow_data/ for FlowStrategy and ./flow,
+  # and sends Telegram alerts on unusual flow. Pairs come from config.json pair_whitelist.
+  flow:
+    image: freqtradeorg/freqtrade:stable
+    container_name: freqtrade-flow
+    restart: unless-stopped
+    entrypoint: ["python", "/freqtrade/user_data/tools/flowwatch.py"]
+    volumes:
+      - "./user_data:/freqtrade/user_data"
+    env_file:
+      - path: .env
+        required: false
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
 
   # VPS only: HTTPS reverse proxy in front of the API, restricted to API_ALLOWED_IPS.
   # Enable with COMPOSE_PROFILES=https in .env, and set API_DOMAIN + API_ALLOWED_IPS (Caddy refuses to start

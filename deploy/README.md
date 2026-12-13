@@ -7,7 +7,10 @@ Thư mục này chứa mọi thứ để chạy bot liên tục bằng Docker:
 | `docker-compose.yml` | Chạy bot, tự khởi động lại khi lỗi/reboot, xoay vòng log |
 | `.env.example` | Mẫu biến môi trường (API key Binance, Telegram, giới hạn rủi ro) |
 | `user_data/config.json` | Cấu hình bot, **không chứa secret** |
-| `user_data/strategies/SafeSampleStrategy.py` | Strategy mẫu + các lớp bảo vệ (protections) |
+| `user_data/strategies/FlowStrategy.py` | Strategy mặc định: vào/thoát theo dòng tiền live |
+| `user_data/strategies/SafeSampleStrategy.py` | Strategy kỹ thuật mẫu + đòn bẩy + các lớp bảo vệ (FlowStrategy kế thừa) |
+| `user_data/tools/flowwatch.py` | Service đọc dòng tiền live (container `flow`) |
+| `flow` / `flow.cmd` | Xem dòng tiền live |
 | `bot` / `bot.cmd` | Lệnh để anh hoặc Claude xem trạng thái, vào/thoát lệnh qua REST API |
 | `CLAUDE.md` | Quy tắc cho Claude khi điều khiển bot |
 | `caddy/Caddyfile` | HTTPS + giới hạn IP cho API khi chạy trên VPS (tuỳ chọn) |
@@ -27,12 +30,41 @@ Thư mục này chứa mọi thứ để chạy bot liên tục bằng Docker:
 
 ## Hai cách bot vào lệnh
 
-1. **Tự động 24/7**: strategy kỹ thuật tự quét thị trường mỗi 5 giây, tự vào và thoát lệnh.
+1. **Tự động 24/7 theo dòng tiền**: `FlowStrategy` đọc dòng tiền live (xem mục dưới) mỗi 5 giây, tự vào và thoát lệnh.
 2. **Anh + Claude**: anh hỏi Claude (Claude Desktop trên máy anh) phân tích, Claude xem trạng thái bot,
    nến và chỉ báo qua lệnh `./bot`, rồi vào hoặc thoát lệnh khi anh đồng ý. Khi chạy tiền thật,
    lệnh vào/thoát luôn cần anh xác nhận.
 
 Hai cách chạy song song trên cùng một bot. Claude chỉ hoạt động khi anh mở chat; phần tự động không phụ thuộc Claude.
+
+## Dòng tiền live (container `flow`)
+
+Chạy song song với bot, chỉ dùng dữ liệu công khai của Binance Futures (không cần API key). Với mỗi cặp trong `pair_whitelist` nó theo dõi realtime:
+
+| Dữ liệu | Ý nghĩa |
+|---|---|
+| CVD (mua chủ động − bán chủ động) | Ai đang chủ động đẩy giá |
+| Lệnh cá voi (≥ `FLOW_WHALE_USD`) | Tiền lớn mua hay bán |
+| Thanh lý long / short | Vị thế bị ép đóng (squeeze, flush) |
+| Open interest và thay đổi 5m/15m/1h | Tiền mới vào hay rút ra khỏi hợp đồng |
+| Funding, basis | Phe long hay short đang đông và trả phí |
+| Tỷ lệ long/short (taker, toàn sàn, top trader) | Tâm lý vị thế |
+| Lệch sổ lệnh trong ±2% | Bên nào đang chặn giá |
+
+Từ đó tính **flow score** (−1 đến +1) và **trạng thái**:
+`PUMP_NEW_LONGS` (giá tăng, OI tăng, mua chủ động), `SHORT_SQUEEZE`, `DISTRIBUTION` (giá tăng nhưng cá voi/taker đang bán, kiểu đội dev xả hàng), `DUMP_NEW_SHORTS`, `LONG_FLUSH`, `ACCUMULATION`, `NEUTRAL`.
+
+- **Bot dùng nó**: chỉ long khi score ≥ `FLOW_ENTRY_SCORE` và không ở `DISTRIBUTION`/`LONG_FLUSH`/`DUMP_NEW_SHORTS`; chỉ short khi score ≤ −`FLOW_ENTRY_SCORE` và không ở `SHORT_SQUEEZE`/`PUMP_NEW_LONGS`/`ACCUMULATION`; không vào khi funding quá lệch, spread quá rộng hoặc dữ liệu cũ hơn 20 giây. Đang có lệnh mà dòng tiền đảo chiều thì thoát ngay (`flow_exit`), không chờ hết nến.
+- **Telegram báo** khi OI đổi mạnh, thanh lý lớn, lệnh cá voi lớn, funding cực đoan, giá chạy mạnh trong 5 phút, hoặc trạng thái đổi. Ngưỡng chỉnh trong `.env` (`FLOW_ALERT_*`).
+- **Xem bằng lệnh**: `./flow`, `./flow GRVT`, `./flow BTW --history 60`. Claude dùng các lệnh này để phân tích khi anh hỏi.
+- **Lịch sử** lưu mỗi phút ở `user_data/flow_data/history/`, sau này dùng làm dữ liệu cho FreqAI.
+
+Giới hạn: đây là dòng tiền trên sàn (order flow), **chưa theo dõi ví on-chain** của đội dev. Các ngưỡng mặc định là ước lượng cho coin vốn hoá nhỏ; nên xem `./flow` vài ngày rồi chỉnh. Không backtest được vì chưa có lịch sử dòng tiền (bot chỉ vào lệnh khi chạy dry-run/live).
+
+Kiểm tra code dòng tiền (không cần mạng):
+```bash
+docker compose run --rm --no-deps -v "$PWD/tests:/freqtrade/tests:ro" --entrypoint python flow /freqtrade/tests/test_flow.py
+```
 
 ## Chạy trên máy anh trước, lên VPS chỉ cần đổi cờ
 
@@ -76,7 +108,7 @@ Database tự tách: dry-run ghi vào `user_data/tradesv3.dryrun.sqlite`, tiền
 3. Mở `.env`, điền `TELEGRAM_TOKEN`, `TELEGRAM_CHAT_ID`, `API_PASSWORD` (chuỗi ngẫu nhiên) và
    `API_JWT_SECRET` (chuỗi ngẫu nhiên **ít nhất 32 ký tự**). Tạo nhanh: `openssl rand -hex 32`.
 4. `docker compose up -d`. Telegram sẽ báo *"Bot started"* trong vòng 1 phút.
-5. Kiểm tra: `./bot status` (Windows PowerShell: `.\bot status`). FreqUI: mở http://127.0.0.1:8080, đăng nhập bằng `API_USERNAME` / `API_PASSWORD`.
+5. Kiểm tra: `./flow` (dòng tiền, có số sau khoảng 1 phút), `./bot status` (Windows PowerShell: `.\bot status`). FreqUI: mở http://127.0.0.1:8080, đăng nhập bằng `API_USERNAME` / `API_PASSWORD`.
 
 ### Để Claude điều khiển bot trên máy anh
 Trong Claude Desktop, cho Claude truy cập thư mục `freqtrade/deploy` (Remote Control hoặc chia sẻ thư mục).
@@ -145,7 +177,7 @@ cp user_data/tradesv3*.sqlite ~/   # sao lưu lịch sử lệnh
 docker compose run --rm freqtrade download-data --config /freqtrade/user_data/config.json \
   --pairs BTW/USDT:USDT GRVT/USDT:USDT --timeframes 5m --trading-mode futures --timerange 20260801-
 docker compose run --rm freqtrade backtesting --config /freqtrade/user_data/config.json \
-  --strategy SafeSampleStrategy --timerange 20260801-
+  --strategy SafeSampleStrategy --timerange 20260801-   # FlowStrategy chưa backtest được
 ```
 
 ### FreqUI trên VPS qua SSH tunnel

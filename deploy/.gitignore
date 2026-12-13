@@ -7,6 +7,13 @@ user_data/logs/*
 !user_data/logs/.gitkeep
 user_data/data/
 user_data/backtest_results/
+user_data/flow_data/
+# runtime dirs Freqtrade creates
+user_data/freqaimodels/
+user_data/hyperopt_results/
+user_data/hyperopts/
+user_data/notebooks/
+user_data/plot/
 
 # Root .gitignore ignores config*.json; this one must be tracked (it holds no secrets)
 !user_data/config.json
