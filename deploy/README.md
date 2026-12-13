@@ -1,4 +1,4 @@
-# Chạy Freqtrade 24/7 trên Binance + thông báo Telegram
+# Chạy Freqtrade 24/7 trên Binance Futures + thông báo Telegram
 
 Thư mục này chứa mọi thứ để chạy bot liên tục bằng Docker:
 
@@ -16,11 +16,14 @@ Thư mục này chứa mọi thứ để chạy bot liên tục bằng Docker:
 
 ## Mặc định về rủi ro
 
-- Spot, chỉ mua lên (không margin/futures, không đòn bẩy), cặp `/USDT`.
-- `STAKE_AMOUNT=20` USDT mỗi lệnh, `MAX_OPEN_TRADES=3` → tối đa 60 USDT đang vào lệnh.
-- Stoploss cứng -8%, đặt luôn trên sàn Binance (`stoploss_on_exchange`), nên vẫn có hiệu lực nếu bot bị tắt.
+- **Binance USDT-M Futures**, margin **isolated**, vào cả **long và short**.
+- Chỉ 2 cặp: `BTW/USDT:USDT` và `GRVT/USDT:USDT` (cả hai đều là coin mới niêm yết, biến động rất mạnh).
+- `STAKE_AMOUNT=20` USDT ký quỹ mỗi lệnh, `LEVERAGE=2` → vị thế 40 USDT mỗi lệnh. Strategy chặn đòn bẩy tối đa 3x.
+- `MAX_OPEN_TRADES=2` → tối đa 40 USDT ký quỹ, 80 USDT vị thế.
+- Stoploss -8% tính trên tiền ký quỹ: với 2x, giá đi ngược khoảng 4% là cắt lỗ. Lệnh stoploss đặt luôn trên sàn (`stoploss_on_exchange`), nên vẫn có hiệu lực nếu bot bị tắt. Mức này còn rất xa điểm thanh lý ở 2x.
+- Futures có phí funding mỗi 8 giờ; bot tự tính vào lãi/lỗ.
 - Protections: nghỉ 30 phút sau mỗi lệnh trên cùng cặp; 3 lần dính stoploss trong 6h → dừng toàn bộ 6h; drawdown > 10% trong 48h → dừng 12h; cặp lỗ 2 lệnh liên tiếp → khoá cặp đó 12h.
-- Danh sách cặp: top 20 theo volume, lọc bỏ coin mới niêm yết, spread cao, stablecoin, token đòn bẩy.
+- Đổi cặp: sửa `pair_whitelist` trong `user_data/config.json` (định dạng `XXX/USDT:USDT`), rồi `docker compose restart`.
 
 ## Hai cách bot vào lệnh
 
@@ -53,7 +56,7 @@ Database tự tách: dry-run ghi vào `user_data/tradesv3.dryrun.sqlite`, tiền
 
 ### Binance API key (chỉ cần khi chạy thật)
 1. Binance → **API Management** → tạo key loại *System generated*.
-2. Quyền: chỉ bật **Enable Reading** và **Enable Spot & Margin Trading**.
+2. Quyền: chỉ bật **Enable Reading** và **Enable Futures** (tài khoản phải mở Futures trước và chuyển USDT sang ví Futures).
 3. **Không bật Enable Withdrawals.**
 4. Chọn **Restrict access to trusted IPs only** và nhập IP của VPS.
 
@@ -115,14 +118,14 @@ Muốn gọi API trực tiếp qua HTTPS (ví dụ xem FreqUI trên điện tho�
 3. `docker compose up -d`. Caddy tự lấy chứng chỉ HTTPS; IP không nằm trong danh sách nhận lỗi 403.
 
 ### Lệnh Telegram hay dùng
-`/status` lệnh đang mở · `/profit` tổng lãi/lỗ · `/daily` theo ngày · `/balance` số dư · `/performance` theo cặp · `/stopentry` dừng vào lệnh mới · `/stop` dừng bot · `/start` chạy lại · `/forceenter BTC/USDT` vào lệnh · `/forceexit <id|all>` đóng lệnh · `/help`.
+`/status` lệnh đang mở · `/profit` tổng lãi/lỗ · `/daily` theo ngày · `/balance` số dư · `/performance` theo cặp · `/stopentry` dừng vào lệnh mới · `/stop` dừng bot · `/start` chạy lại · `/forcelong GRVT/USDT:USDT` · `/forceshort GRVT/USDT:USDT` vào lệnh · `/forceexit <id|all>` đóng lệnh · `/help`.
 
 ## 3. Chuyển sang giao dịch thật
 
 Chỉ làm sau khi đã chạy dry-run ít nhất 1–2 tuần và kết quả chấp nhận được.
 
 1. Điền `BINANCE_API_KEY`, `BINANCE_API_SECRET` vào `.env`.
-2. Đổi `DRY_RUN=false`. Kiểm tra lại `STAKE_AMOUNT` và `MAX_OPEN_TRADES` theo số vốn anh chấp nhận mất.
+2. Đổi `DRY_RUN=false`. Kiểm tra lại `STAKE_AMOUNT`, `MAX_OPEN_TRADES` và `LEVERAGE` theo số vốn anh chấp nhận mất.
 3. `docker compose up -d`. Lịch sử dry-run giữ nguyên trong `tradesv3.dryrun.sqlite`, lệnh thật ghi vào `tradesv3.sqlite`.
 4. Tin nhắn khởi động trên Telegram phải ghi rõ chế độ **live** (không còn dry-run).
 
@@ -140,9 +143,9 @@ cp user_data/tradesv3*.sqlite ~/   # sao lưu lịch sử lệnh
 ### Backtest trước khi đổi strategy
 ```bash
 docker compose run --rm freqtrade download-data --config /freqtrade/user_data/config.json \
-  --pairs BTC/USDT ETH/USDT SOL/USDT --timeframes 5m --timerange 20250101-
+  --pairs BTW/USDT:USDT GRVT/USDT:USDT --timeframes 5m --trading-mode futures --timerange 20260801-
 docker compose run --rm freqtrade backtesting --config /freqtrade/user_data/config.json \
-  --strategy SafeSampleStrategy --timerange 20250101- --pairs BTC/USDT ETH/USDT SOL/USDT
+  --strategy SafeSampleStrategy --timerange 20260801-
 ```
 
 ### FreqUI trên VPS qua SSH tunnel

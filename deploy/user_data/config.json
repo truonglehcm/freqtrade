@@ -1,10 +1,10 @@
 {
     "$schema": "https://schema.freqtrade.io/schema.json",
-    "bot_name": "freqtrade-binance",
+    "bot_name": "freqtrade-binance-futures",
     "dry_run": true,
     "dry_run_wallet": 1000,
-    "trading_mode": "spot",
-    "max_open_trades": 3,
+    "trading_mode": "futures",
+    "max_open_trades": 2,
     "stake_currency": "USDT",
     "stake_amount": 20,
     "tradable_balance_ratio": 0.99,
@@ -48,32 +48,15 @@
         "secret": "",
         "ccxt_config": {},
         "ccxt_async_config": {},
-        "pair_whitelist": [],
-        "pair_blacklist": [
-            "BNB/.*",
-            ".*(_PREMIUM|BEAR|BULL|HALF|HEDGE|UP|DOWN|[1235][SL])/.*",
-            "(AUD|BRL|CAD|CHF|EUR|GBP|HKD|IDR|JPY|NGN|RUB|SGD|TRY|UAH|USD|ZAR|VAI)/.*",
-            "(BUSD|CUSDT|DAI|PAXG|PAX|SUSD|TUSD|USDC|USDN|USDP|USDT|FDUSD|USD1|RLUSD|USDE|TRYB|XUSD|BFUSD|EURI|AEUR)/.*",
-            "(ACM|AFA|ALA|ALL|ALPINE|APL|ASR|ATM|BAR|CAI|CITY|FOR|GAL|GOZ|IBFK|JUV|LEG|LOCK-1|NAVI|NMR|NOV|PFL|PORTO|PSG|ROUSH|STV|TH|TRA|UCH|UFC|YBO)/.*"
-        ]
+        "pair_whitelist": [
+            "BTW/USDT:USDT",
+            "GRVT/USDT:USDT"
+        ],
+        "pair_blacklist": []
     },
     "pairlists": [
         {
-            "method": "VolumePairList",
-            "number_assets": 20,
-            "sort_key": "quoteVolume",
-            "min_value": 0,
-            "refresh_period": 1800
-        },
-        {"method": "AgeFilter", "min_days_listed": 30},
-        {"method": "PrecisionFilter"},
-        {"method": "PriceFilter", "low_price_ratio": 0.01},
-        {"method": "SpreadFilter", "max_spread_ratio": 0.005},
-        {
-            "method": "RangeStabilityFilter",
-            "lookback_days": 10,
-            "min_rate_of_change": 0.02,
-            "refresh_period": 1440
+            "method": "StaticPairList"
         }
     ],
     "telegram": {
@@ -94,7 +77,8 @@
             "protection_trigger": "on",
             "protection_trigger_global": "on",
             "strategy_msg": "on",
-            "show_candle": "off"
+            "show_candle": "off",
+            "liquidation_warning": "on"
         },
         "reload": true,
         "balance_dust_level": 0.01
@@ -115,5 +99,6 @@
     "force_entry_enable": true,
     "internals": {
         "process_throttle_secs": 5
-    }
+    },
+    "margin_mode": "isolated"
 }

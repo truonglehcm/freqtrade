@@ -1,4 +1,4 @@
-# Freqtrade 24/7 on Binance with Telegram notifications.
+# Freqtrade 24/7 on Binance USDT-M futures with Telegram notifications.
 # Same file for your own machine and for a VPS:
 #   cp .env.example .env  (fill it)  ->  docker compose up -d
 # Switches (all in .env):
@@ -29,7 +29,8 @@ services:
       FREQTRADE__TELEGRAM__CHAT_ID: "${TELEGRAM_CHAT_ID:?Set TELEGRAM_CHAT_ID in .env}"
       FREQTRADE__DRY_RUN: "${DRY_RUN:-true}"
       FREQTRADE__STAKE_AMOUNT: "${STAKE_AMOUNT:-20}"
-      FREQTRADE__MAX_OPEN_TRADES: "${MAX_OPEN_TRADES:-3}"
+      FREQTRADE__MAX_OPEN_TRADES: "${MAX_OPEN_TRADES:-2}"
+      LEVERAGE: "${LEVERAGE:-2}"
       FREQTRADE__DRY_RUN_WALLET: "${DRY_RUN_WALLET:-1000}"
       FREQTRADE__API_SERVER__ENABLED: "true"
       FREQTRADE__API_SERVER__USERNAME: "${API_USERNAME:-freqtrader}"

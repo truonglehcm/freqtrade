@@ -10,13 +10,13 @@ which calls the bot's REST API inside the container. Never print or copy values 
 ./bot status          # open trades
 ./bot profit | ./bot daily | ./bot performance | ./bot balance
 ./bot whitelist       # pairs the bot is watching
-./bot pair_candles BTC/USDT 5m    # recent candles + strategy indicators for analysis
+./bot pair_candles GRVT/USDT:USDT 5m    # recent candles + strategy indicators for analysis
 ./bot logs            # recent bot log lines
 ```
 
 ## Actions (change the bot)
 ```
-./bot forceenter BTC/USDT long stake_amount=20
+./bot forceenter GRVT/USDT:USDT long stake_amount=20   # or: short
 ./bot forceexit <trade_id>        # or: ./bot forceexit all
 ./bot stopbuy                     # stop new entries, keep managing open trades
 ./bot start | ./bot stop
@@ -25,6 +25,7 @@ which calls the bot's REST API inside the container. Never print or copy values 
 - In live mode (`dry_run: false`) the tool refuses actions unless `--confirm` is added. Add it only after
   the owner approved that exact action (pair, size, trade id) in this conversation. Never on your own idea.
 - Never change `DRY_RUN`, API keys, stake or max open trades in `.env` without the owner asking.
+- Bot trades Binance USDT-M futures (isolated, leverage from LEVERAGE, max 3x). Pairs use the XXX/USDT:USDT format.
 - Keep stake_amount at or below the configured STAKE_AMOUNT unless the owner says otherwise.
 
 ## Bot on a VPS
