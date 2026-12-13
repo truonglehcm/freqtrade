@@ -1,0 +1,26 @@
+# Freqtrade 24/7 on Binance with Telegram notifications.
+# Usage: cp .env.example .env  (fill it)  ->  docker compose up -d
+services:
+  freqtrade:
+    image: freqtradeorg/freqtrade:stable
+    container_name: freqtrade
+    restart: unless-stopped
+    volumes:
+      - "./user_data:/freqtrade/user_data"
+    # FreqUI / REST API, bound to localhost only. Use an SSH tunnel to reach it.
+    ports:
+      - "127.0.0.1:8080:8080"
+    # Optional extra FREQTRADE__* overrides (e.g. FreqUI) are read straight from .env
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      # Secrets come from .env and are mapped onto Freqtrade's FREQTRADE__* overrides.
+      FREQTRADE__EXCHANGE__KEY: "${BINANCE_API_KEY:-}"
+      FREQTRADE__EXCHANGE__SECRET: "${BINANCE_API_SECRET:-}"
+      FREQTRADE__TELEGRAM__TOKEN: "${TELEGRAM_TOKEN:?Set TELEGRAM_TOKEN in .env}"
+      FREQTRADE__TELEGRAM__CHAT_ID: "${TELEGRAM_CHAT_ID:?Set TELEGRAM_CHAT_ID in .env}"
+      FREQTRADE__DRY_RUN: "${DRY_RUN:-true}"
+      FREQTRADE__STAKE_AMOUNT: "${STAKE_AMOUNT:-20}"
+      FREQTRADE__MAX_OPEN_TRADES: "${MAX_OPEN_TRADES:-3}"
+      FREQTRADE__DRY_RUN_WALLET: "${DRY_RUN_WALLET:-1000}"
