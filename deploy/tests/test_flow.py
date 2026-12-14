@@ -1,0 +1,319 @@
+"""
+Checks for the order-flow monitor and FlowStrategy. Runs inside the bot image, no network needed:
+
+    docker compose run --rm --no-deps --entrypoint python flow /freqtrade/user_data/../tests/test_flow.py
+(see README: "Kiểm tra code dòng tiền")
+"""
+
+import json
+import os
+import sys
+import tempfile
+import time
+from pathlib import Path
+from types import SimpleNamespace
+
+
+HERE = Path(__file__).resolve().parent
+UD = Path(os.environ.get("FLOW_USER_DATA", HERE.parent / "user_data"))
+sys.path.insert(0, str(UD / "tools"))
+sys.path.insert(0, str(UD / "strategies"))
+
+import flowwatch as fw  # noqa: E402
+
+
+def trade(ts, price, usd, sell):
+    return {"e": "aggTrade", "s": "XUSDT", "p": str(price), "q": str(usd / price), "T": int(ts * 1000), "m": sell}
+
+
+def test_classify():
+    assert fw.classify(None, None, 0, 0, 0, 0)[0] == "NEUTRAL"
+    assert fw.classify(5, 3, 0.4, 0.5, 0, 0)[0] == "PUMP_NEW_LONGS"
+    assert fw.classify(5, 3, -0.3, 0.0, 0, 0)[0] == "DISTRIBUTION"  # price up, takers selling
+    assert fw.classify(5, 0.5, 0.2, -0.6, 0, 0)[0] == "DISTRIBUTION"  # price up, whales selling
+    assert fw.classify(5, -3, 0.3, 0.2, 0, 50_000)[0] == "SHORT_SQUEEZE"
+    assert fw.classify(5, None, 0.3, 0.2, 0, 50_000)[0] == "SHORT_SQUEEZE"  # OI unknown, liqs decide
+    assert fw.classify(-5, -3, -0.3, -0.2, 50_000, 0)[0] == "LONG_FLUSH"
+    assert fw.classify(-5, 3, -0.3, -0.2, 0, 0)[0] == "DUMP_NEW_SHORTS"
+    assert fw.classify(0.2, 0, 0.3, 0.1, 0, 0)[0] == "ACCUMULATION"
+    assert fw.classify(0.2, 0, 0.05, 0.1, 0, 0)[0] == "NEUTRAL"
+    assert fw.classify(5, None, 0.4, 0.5, 0, 0)[0] == "NEUTRAL"  # pump without OI data is not called
+
+
+def test_state_windows():
+    st = fw.FlowState("XUSDT")
+    now = time.time()
+    st.on_agg_trade(trade(now - 600, 1.00, 1000, False))  # before 5m window: reference price
+    st.on_agg_trade(trade(now - 100, 1.02, 3000, False))
+    st.on_agg_trade(trade(now - 50, 1.05, 10_000, False))  # whale buy (>= 5000)
+    st.on_agg_trade(trade(now - 10, 1.05, 1000, True))
+    st.on_force_order({"o": {"s": "XUSDT", "S": "BUY", "q": "1000", "p": "1.05", "ap": "1.05", "z": "1000", "T": int((now - 5) * 1000)}})
+    st.on_depth({"b": [["1.049", "10000"]], "a": [["1.051", "2000"]]})
+    st.on_mark_price({"p": "1.05", "i": "1.04", "r": "0.0001", "T": 0})
+    st.on_open_interest(now - 1000, 100_000)
+    st.on_open_interest(now, 110_000)
+    s = st.snapshot(now)
+    w5 = s["windows"]["5m"]
+    assert w5["buy_usd"] == 13_000 and w5["sell_usd"] == 1000, w5
+    assert w5["whale_buy_usd"] == 10_000 and w5["whale_sell_usd"] == 0
+    assert w5["liq_short_usd"] == 1050 and w5["liq_long_usd"] == 0
+    assert abs(w5["price_chg_pct"] - 5.0) < 1e-6, w5
+    assert s["oi_chg_pct"]["15m"] == 10.0
+    assert s["book_imbalance"] > 0.6
+    assert s["flow_score"] > 0.5
+    assert s["regime"] == "PUMP_NEW_LONGS", s["regime_reason"]
+    assert not s["stale"]
+    assert s["recent_whales"][0]["side"] == "BUY"
+
+
+def test_stale():
+    st = fw.FlowState("XUSDT")
+    now = time.time()
+    st.on_agg_trade(trade(now - 300, 1, 100, False))
+    assert st.snapshot(now)["stale"]
+
+
+def test_alerts_and_cooldown():
+    a = fw.Alerter(session=None)
+    st = fw.FlowState("XUSDT")
+    now = time.time()
+    st.on_depth({"b": [["0.99", "1"]], "a": [["1.01", "1"]]})
+    st.on_agg_trade(trade(now - 400, 1.00, 100, False))
+    st.on_agg_trade(trade(now - 2, 1.10, 30_000, False))  # +10% in 5m and a 30k whale
+    st.on_force_order({"o": {"s": "XUSDT", "S": "SELL", "q": "30000", "p": "1", "ap": "1", "z": "30000", "T": int((now - 1) * 1000)}})
+    st.on_mark_price({"p": "1.1", "i": "1.1", "r": "0.002", "T": 0})
+    lines = a.check(st.snapshot(now))
+    text = "\n".join(lines)
+    for key in ("Thanh lý", "Lệnh lớn BUY", "Funding", "Giá +"):
+        assert key in text, (key, lines)
+    assert a.check(st.snapshot(now + 5)) == []  # cooldown
+
+
+def test_risk_rule():
+    now = 1_000_000.0
+    hot = [1.0] * 72 + [1.3]  # +30% in 72h
+    r = fw.RiskRule()
+    assert r.check(now, 1.3, -1) is None  # no inputs yet
+    r.update(hot, [-0.01] * 4, [100.0] * 12 + [85.0], now)  # premium only -1%
+    assert r.check(now, 1.3, -1) is None
+    r.update([1.0] * 73, [-0.03] * 4, [100.0] * 12 + [85.0], now)  # not hot
+    assert r.check(now, 1.3, -1) is None
+    r.update(hot, [-0.03] * 4, [100.0] * 12 + [95.0], now)  # OI only -5%
+    assert r.check(now, 1.3, -1) is None
+    r.update(hot, [-0.03] * 4, [100.0] * 12 + [85.0], now)
+    stage, text = r.check(now, 1.3, 500)
+    assert stage == "risk" and "không tự vào lệnh" in text
+    assert r.check(now + 2, 1.3, -1) is None  # stage 1 fires once
+    assert r.check(now + 60, 1.4, -1) is None  # new high
+    assert r.check(now + 120, 1.3, 800) is None  # -7% only
+    assert r.check(now + 180, 1.27, 800) is None  # -9% but takers still buying
+    stage, text = r.check(now + 240, 1.27, -800)
+    assert stage == "confirm" and r.as_dict(now + 240)["stage"] == "confirmed"
+    assert r.check(now + 300, 1.2, -800) is None  # stage 2 fires once
+    # stage 2 must come within RISK_WAIT_H; afterwards nothing until re-arm
+    r2 = fw.RiskRule()
+    r2.update(hot, [-0.03] * 4, [100.0] * 12 + [85.0], now)
+    assert r2.check(now, 1.3, -1)[0] == "risk"
+    late = now + fw.RISK_WAIT_S + 10
+    assert r2.check(late, 1.0, -800) is None and r2.as_dict(late)["stage"] == "expired"
+    # stale inputs never arm
+    r3 = fw.RiskRule()
+    r3.update(hot, [-0.03] * 4, [100.0] * 12 + [85.0], now - 7200)
+    assert r3.check(now, 1.3, -1) is None
+
+
+def test_pair_to_symbol():
+    assert fw.pair_to_symbol("BTW/USDT:USDT") == "BTWUSDT"
+    assert fw.pair_to_symbol("GRVT/USDT:USDT") == "GRVTUSDT"
+
+
+def test_chain_rules():
+    import chainwatch as cw
+
+    HOT, TEAM, DEP, DEP2, POOL, X, Y = ["0x" + c * 40 for c in ("a", "b", "c", "d", "e", "f", "1")]
+    lab = cw.Labels(exchanges={HOT: "Binance"}, watch={TEAM: "Team 1"}, pools={POOL: "Pancake"})
+    st = cw.TokenState("XUSDT", "bsc", "0x" + "9" * 40, lab, supply=1_000_000_000)
+    t, price = 1_000_000.0, 0.1
+    # small retail transfer: nothing
+    assert st.on_transfer(t, X, Y, 1000, "0x1", price) == []
+    # team wallet sends 2M (200k $) to an unknown address: watched-wallet alert, remembered
+    out = st.on_transfer(t + 1, TEAM, DEP, 2_000_000, "0x2", price)
+    assert len(out) == 1 and "Ví theo dõi" in out[0] and "bscscan.com/tx/0x2" in out[0]
+    # that address forwards to Binance: it is a deposit address, the team wallet is named as depositor
+    out = st.on_transfer(t + 600, DEP, HOT, 2_000_000, "0x3", price)
+    assert len(out) == 1 and "NẠP LÊN SÀN" in out[0] and "Team 1" in out[0]
+    assert lab.deposits == {DEP: "Binance"}
+    # next time the deposit address receives, the alert comes immediately, and the sweep is not double counted
+    out = st.on_transfer(t + 700, TEAM, DEP, 1_000_000, "0x4", price)
+    assert len(out) == 1 and "NẠP LÊN SÀN" in out[0]
+    assert st.on_transfer(t + 800, DEP, HOT, 1_000_000, "0x5", price) == []
+    f = st.snapshot(t + 900, price)["flows"]["1h"]
+    assert f["exchange_in"] == 3_000_000 and f["exchange_net_usd"] == 300_000
+    # withdrawal from the exchange and a DEX sale by the team
+    assert "Rút khỏi sàn" in st.on_transfer(t + 900, HOT, Y, 600_000, "0x6", price)[0]
+    assert "Bán trên DEX" in st.on_transfer(t + 901, TEAM, POOL, 10_000, "0x7", price)[0]
+    f = st.snapshot(t + 902, price)["flows"]["1h"]
+    assert f["exchange_net"] == 2_400_000 and f["dex_sell"] == 10_000
+    # net-inflow alert fires once per cooldown
+    assert "DÒNG NẠP RÒNG" in st.netflow_alert(t + 902, price)
+    assert st.netflow_alert(t + 903, price) is None
+    # backfill mode learns but stays silent; small deposits are recorded without an alert
+    assert st.on_transfer(t + 950, X, HOT, 5_000_000, "0x8", price, live=False) == [] and X in lab.deposits
+    assert st.on_transfer(t + 960, Y, DEP2, 100, "0x9", price) == []
+    # without a price the threshold falls back to a share of supply (0.05% = 500k tokens)
+    assert st.on_transfer(t + 970, HOT, Y, 400_000, "0xa", None) == []
+    assert len(st.on_transfer(t + 971, HOT, Y, 600_000, "0xb", None)) == 1
+    # log parsing
+    lg = {
+        "topics": [cw.TRANSFER_TOPIC, "0x" + "0" * 24 + "a" * 40, "0x" + "0" * 24 + "b" * 40],
+        "data": hex(5 * 10**18), "blockNumber": "0x10", "transactionHash": "0xabc",
+    }
+    assert cw.parse_log(lg, 18) == (16, HOT, TEAM, 5.0, "0xabc")
+    assert cw.parse_log({**lg, "topics": lg["topics"][:2]}, 18) is None
+    cfg = cw.load_config(UD / "chain_watch.json")
+    assert set(cfg["tokens"]) == {"BTWUSDT", "GRVTUSDT"} and all(a == a.lower() for a in cfg["exchanges"])
+
+
+def test_chain_signal_and_auto_labels():
+    import chainwatch as cw
+
+    HOT, TEAM, DEP, POOL, X = ["0x" + c * 40 for c in ("a", "b", "c", "e", "f")]
+    t, price, S = 2_000_000.0, 0.1, 1_000_000_000
+    st = cw.TokenState("XUSDT", "bsc", "0x" + "9" * 40, cw.Labels(exchanges={HOT: "Binance"}), supply=S)
+    assert st.signal(t, price) == {"block_long": False, "block_short": False, "why": "không có dòng token bất thường"}
+    # automatic scan result is merged in; the owner's file wins; pools are never watched
+    with tempfile.TemporaryDirectory() as d:
+        old, cw.OUT_DIR = cw.OUT_DIR, Path(d)
+        (Path(d) / "auto-XUSDT.json").write_text(json.dumps({"watch": {TEAM: "Nội bộ hop 1", POOL: "x"}, "pools": {POOL: "busy"}}))
+        cw.apply_labels(st, {"exchanges": {HOT: "Binance"}, "watch": {X: "Của anh"}, "pools": {}})
+        cw.OUT_DIR = old
+    assert set(st.labels.watch) == {TEAM, X} and POOL in st.labels.pools
+    # insider sends 0.06% of supply straight to Binance: alert even though it is small in USD terms, longs blocked
+    out = st.on_transfer(t, TEAM, HOT, 600_000, "0x1", 0.001)
+    assert len(out) == 1 and "Nội bộ hop 1" in out[0] and TEAM not in st.labels.deposits
+    sig = st.signal(t + 1, 0.001)
+    assert sig["block_long"] and not sig["block_short"] and "ví nội bộ" in sig["why"]
+    assert st.snapshot(t + 1, 0.001)["flows"]["6h"]["insider_to_market_pct_supply"] == 0.06
+    assert not st.signal(t + 7 * 3600, 0.001)["block_long"]  # expires after 6h
+    # heavy withdrawals from exchanges: shorts blocked
+    st2 = cw.TokenState("XUSDT", "bsc", "0x" + "9" * 40, cw.Labels(exchanges={HOT: "Binance"}), supply=S)
+    st2.on_transfer(t, HOT, X, 4_000_000, "0x2", price)
+    assert st2.signal(t + 1, price) == {"block_long": False, "block_short": True, "why": "rút ròng khỏi sàn 0.400% cung trong 6h"}
+    # big anonymous deposits: longs blocked through net inflow
+    st3 = cw.TokenState("XUSDT", "bsc", "0x" + "9" * 40, cw.Labels(exchanges={HOT: "Binance"}), supply=S)
+    st3.on_transfer(t, DEP, HOT, 2_000_000, "0x3", price)
+    assert st3.signal(t + 1, price)["block_long"]
+    text, ctx = cw.brief_text([st], t + 2)
+    assert "XUSDT" in text and "ví nội bộ" in text and "XUSDT" in ctx
+
+
+def test_chain_scan():
+    import chainscan as cs
+
+    A = lambda c: "0x" + c * 40  # noqa: E731
+    ZERO, HOT, POOL = "0x" + "0" * 40, A("a"), A("e")
+    DEPLOYER, TEAM1, TEAM2, MM, DEP, RETAIL, FARM = A("1"), A("2"), A("3"), A("4"), A("5"), A("6"), A("7")
+    S = 1_000_000  # supply (raw units)
+    tx = [
+        [1, ZERO, DEPLOYER, S, "t"],
+        [2, DEPLOYER, TEAM1, 200_000, "t"],  # 20%
+        [3, DEPLOYER, TEAM2, 100_000, "t"],  # 10%
+        [4, TEAM1, MM, 50_000, "t"],  # hop 2
+        [5, DEPLOYER, POOL, 100_000, "t"],  # liquidity
+        [6, MM, DEP, 30_000, "t"],  # market maker deposits...
+        [7, DEP, HOT, 30_000, "t"],  # ...to Binance
+        [8, POOL, RETAIL, 500, "t"],  # small retail buy: not an insider
+        [9, DEPLOYER, FARM, 300, "t"],  # below the tree threshold
+    ]
+    tx += [[10 + i, FARM, A("b")[:-1] + str(i), 100, "t"] for i in range(3)]  # 3 wallets funded by FARM
+    tx = [[b, f, t, str(r), h] for b, f, t, r, h in tx]
+    res = cs.analyze(tx, S, {HOT: "Binance"}, {POOL: "Pancake"})
+    assert res["roots"] == {DEPLOYER: 100.0}
+    assert res["deposits"] == {DEP: "Binance"}
+    assert set(res["tree"]) == {DEPLOYER, TEAM1, TEAM2, MM}  # not POOL, DEP, RETAIL, FARM
+    assert res["tree"][MM] == {"hop": 2, "parent": TEAM1, "got_pct": 5.0}
+    W = res["wallets"]
+    assert W[TEAM1]["balance_pct"] == 15.0 and W[MM]["balance_pct"] == 2.0 and W[MM]["to_exchange_pct"] == 3.0
+    assert W[DEPLOYER]["to_pool_pct"] == 10.0
+    assert abs(sum(w["balance_pct"] for w in W.values()) - 100.0) < 1e-6
+    assert set(res["clusters"]) == {DEPLOYER, FARM} and len(res["clusters"][FARM]) == 3
+    watch, pool_like, rows = cs.suggest(res, {HOT: "Binance"}, {POOL: "Pancake"}, contracts=set())
+    assert {DEPLOYER, TEAM1, TEAM2, MM} <= set(watch) and HOT not in watch and POOL not in watch and DEP not in watch
+    assert RETAIL in watch and watch[RETAIL].startswith("Top")  # 0.05% holder shows up as a top holder
+    assert "Nội bộ hop 2" in watch[MM] and "đã lên sàn 3.00%" in watch[MM]
+    assert rows[0][1] == DEPLOYER
+    text = cs.report("XUSDT", res, watch, pool_like, rows, len(tx), 1, 12)
+    assert "Cây nội bộ: 4 ví" in text and "đã đưa lên sàn 3.00%" in text
+    # a busy contract is offered as a pool, not as a wallet to watch
+    res["wallets"][TEAM2]["n_out"] = 999
+    watch2, pool2, _ = cs.suggest(res, {HOT: "Binance"}, {POOL: "Pancake"}, contracts={TEAM2})
+    assert TEAM2 not in watch2 and TEAM2 in pool2
+
+
+def test_strategy_rules():
+    try:
+        import FlowStrategy as fsmod
+    except ImportError as e:  # needs freqtrade (run inside the container)
+        print("skip strategy test:", e)
+        return
+    with tempfile.TemporaryDirectory() as d:
+        (Path(d) / "flow_data").mkdir()
+        strat = fsmod.FlowStrategy.__new__(fsmod.FlowStrategy)
+        strat.config = {"user_data_dir": d}
+
+        def put(**kw):
+            snap = {"ts": int(time.time()), "stale": False, "spread_pct": 0.05, "flow_score": 0.0,
+                    "regime": "NEUTRAL", "funding_rate": 0.0001}
+            snap.update(kw)
+            (Path(d) / "flow_data" / "GRVTUSDT.json").write_text(json.dumps(snap))
+            return strat._flow("GRVT/USDT:USDT")
+
+        assert strat._side_allowed(put(flow_score=0.5), "long")[0]
+        assert not strat._side_allowed(put(flow_score=0.5, regime="DISTRIBUTION"), "long")[0]
+        assert not strat._side_allowed(put(flow_score=0.5, funding_rate=0.002), "long")[0]
+        assert not strat._side_allowed(put(flow_score=0.5, spread_pct=1.0), "long")[0]
+        assert not strat._side_allowed(put(flow_score=0.2), "long")[0]
+        assert strat._side_allowed(put(flow_score=-0.5), "short")[0]
+        assert not strat._side_allowed(put(flow_score=-0.5, regime="SHORT_SQUEEZE"), "short")[0]
+        assert put(ts=int(time.time()) - 60) is None  # too old
+        assert put(stale=True) is None
+
+        long_t, short_t = SimpleNamespace(is_short=False), SimpleNamespace(is_short=True)
+        now = None
+        put(flow_score=-0.5)
+        assert strat.custom_exit("GRVT/USDT:USDT", long_t, now, 1, 0)
+        assert strat.custom_exit("GRVT/USDT:USDT", short_t, now, 1, 0) is None
+        put(flow_score=0.1, regime="SHORT_SQUEEZE")
+        assert strat.custom_exit("GRVT/USDT:USDT", short_t, now, 1, 0)
+        assert strat.custom_exit("GRVT/USDT:USDT", long_t, now, 1, 0) is None
+        put(stale=True, flow_score=-0.9)
+        assert strat.custom_exit("GRVT/USDT:USDT", long_t, now, 1, 0) is None  # no data -> stoploss rules
+
+        # on-chain gate
+        (Path(d) / "chain_data").mkdir()
+
+        def chain(age=0, **sig):
+            (Path(d) / "chain_data" / "GRVTUSDT.json").write_text(
+                json.dumps({"ts": int(time.time()) - age, "stale": False, "signal": {"why": "test", **sig}})
+            )
+            return strat._chain_signal("GRVT/USDT:USDT")
+
+        good_long, good_short = put(flow_score=0.5), put(flow_score=-0.5)
+        assert strat._chain_signal("XXX/USDT:USDT") == {}  # no file -> gate does nothing
+        assert not strat._side_allowed(good_long, "long", chain(block_long=True))[0]
+        assert strat._side_allowed(good_short, "short", chain(block_long=True))[0]
+        assert not strat._side_allowed(good_short, "short", chain(block_short=True))[0]
+        assert strat._side_allowed(good_long, "long", chain(age=3600, block_long=True))[0]  # stale chain data ignored
+        put(flow_score=0.5)
+        chain(block_long=True)
+        assert strat.custom_exit("GRVT/USDT:USDT", long_t, now, 1, 0) == "onchain_exit insider_inflow"
+        put(flow_score=0.0)
+        assert strat.custom_exit("GRVT/USDT:USDT", short_t, now, 1, 0) is None
+
+
+if __name__ == "__main__":
+    tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
+    for t in tests:
+        t()
+        print("ok", t.__name__)
+    print(f"{len(tests)} tests passed")
