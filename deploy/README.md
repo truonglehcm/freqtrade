@@ -11,6 +11,11 @@ Thư mục này chứa mọi thứ để chạy bot liên tục bằng Docker:
 | `user_data/strategies/SafeSampleStrategy.py` | Strategy kỹ thuật mẫu + đòn bẩy + các lớp bảo vệ (FlowStrategy kế thừa) |
 | `user_data/tools/flowwatch.py` | Service đọc dòng tiền live (container `flow`) |
 | `flow` / `flow.cmd` | Xem dòng tiền live |
+| `user_data/tools/chainwatch.py` | Service canh ví on-chain (container `chain`) |
+| `user_data/chain_watch.json` | Contract của token, ví sàn, ví đội dev cần canh, pool DEX |
+| `chain` / `chain.cmd` | Xem dòng token on-chain |
+| `user_data/tools/notify.py` | Gửi Telegram và nhận xét của Claude (nếu có API key) |
+| `monitor.Dockerfile` | Image cho `flow` và `chain` (image bot + thư viện `anthropic`) |
 | `bot` / `bot.cmd` | Lệnh để anh hoặc Claude xem trạng thái, vào/thoát lệnh qua REST API |
 | `CLAUDE.md` | Quy tắc cho Claude khi điều khiển bot |
 | `caddy/Caddyfile` | HTTPS + giới hạn IP cho API khi chạy trên VPS (tuỳ chọn) |
@@ -59,12 +64,45 @@ Từ đó tính **flow score** (−1 đến +1) và **trạng thái**:
 - **Xem bằng lệnh**: `./flow`, `./flow GRVT`, `./flow BTW --history 60`. Claude dùng các lệnh này để phân tích khi anh hỏi.
 - **Lịch sử** lưu mỗi phút ở `user_data/flow_data/history/`, sau này dùng làm dữ liệu cho FreqAI.
 
-Giới hạn: đây là dòng tiền trên sàn (order flow), **chưa theo dõi ví on-chain** của đội dev. Các ngưỡng mặc định là ước lượng cho coin vốn hoá nhỏ; nên xem `./flow` vài ngày rồi chỉnh. Không backtest được vì chưa có lịch sử dòng tiền (bot chỉ vào lệnh khi chạy dry-run/live).
+Giới hạn: đây là dòng tiền trên sàn (order flow); ví on-chain do container `chain` canh riêng (mục dưới). Các ngưỡng mặc định là ước lượng cho coin vốn hoá nhỏ; nên xem `./flow` vài ngày rồi chỉnh. Không backtest được vì chưa có lịch sử dòng tiền (bot chỉ vào lệnh khi chạy dry-run/live).
 
 Kiểm tra code dòng tiền (không cần mạng):
 ```bash
 docker compose run --rm --no-deps -v "$PWD/tests:/freqtrade/tests:ro" --entrypoint python flow /freqtrade/tests/test_flow.py
 ```
+
+## Cảnh báo rủi ro sập: luật premium + OI (chỉ cảnh báo)
+
+Container `flow` kiểm luật này mỗi 5 phút và **chỉ gửi Telegram, không bao giờ tự vào lệnh**:
+
+- **Bước 1, "RỦI RO SẬP"**: giá đã tăng ≥ 20% trong 72 giờ, premium của hợp đồng (trung bình 4 giờ) dưới −2%, và giá trị OI giảm ≥ 10% trong 12 giờ.
+- **Bước 2, "XÁC NHẬN"**: trong 12 giờ sau đó giá rơi ≥ 8% từ đỉnh và CVD 15 phút âm.
+
+Vì sao chỉ cảnh báo: trên dữ liệu 717 coin (tháng 4 đến 11/2026), 44% lần có tín hiệu bước 1 thì giá giảm từ 25% trong 24 giờ (bình thường 8,4%), nhưng mô phỏng short chỉ có 48 lệnh, thắng 60%, lãi trung bình +3,6% ± 2,7% mỗi lệnh sau phí funding. Số mẫu nhỏ, chưa đủ để giao tiền cho nó. Ngưỡng chỉnh ở `.env` (`RISK_*`), tắt bằng `RISK_ALERT=false`. `./flow GRVT --json` có mục `risk` cho biết ba con số hiện tại.
+
+## Canh ví on-chain (container `chain`)
+
+Đọc mọi lệnh chuyển token (sự kiện `Transfer` của contract) qua node RPC công khai, **không cần API key**, và báo Telegram khi:
+
+- token được **nạp lên sàn** (vào ví nóng của sàn, hoặc vào ví nạp). Ví nạp được học tự động: ví nào chuyển tiếp vào ví nóng của sàn thì là ví nạp, và ai vừa gửi token lớn cho nó trong 6 giờ trước sẽ bị nêu tên là người nạp;
+- một ví trong danh sách `watch` (ví đội dev, ví nắm nhiều) chuyển token đi;
+- token được bán vào pool DEX trong danh sách `pools`, rút khỏi sàn, mint mới, hoặc có lệnh chuyển rất lớn giữa các ví lạ;
+- tổng **nạp ròng lên sàn trong 1 giờ** vượt `CHAIN_ALERT_NETFLOW_USD`.
+
+Xem bằng lệnh: `./chain`, `./chain BTW`, `./chain GRVT --json` (nạp/rút ròng 1h, 6h, 24h và các lệnh chuyển đáng chú ý gần đây).
+
+Cấu hình ở `user_data/chain_watch.json` (sửa xong lưu lại, container tự nạp lại trong 30 giây):
+
+- `tokens`: BTW ở BNB Chain `0x444045B0EE1ee319A660a5E3d604CA0ffA35ACaA`, GRVT ở Ethereum `0xad29f2723fcdbcf665f210f25e06f97477e417cf`. **Anh đối chiếu lại hai địa chỉ này** với trang chính thức của dự án hoặc CoinGecko trước khi tin cảnh báo.
+- `watch`: **đang trống, cần anh điền**. Mở trang Holders của token trên [BscScan](https://bscscan.com/token/0x444045B0EE1ee319A660a5E3d604CA0ffA35ACaA#balances) và [Etherscan](https://etherscan.io/token/0xad29f2723fcdbcf665f210f25e06f97477e417cf#balances), chép 10 đến 20 ví lớn nhất không phải sàn, không phải pool, không phải contract khoá token, theo mẫu `"0x...": "Top 3"`. Hoặc dán danh sách cho Claude để Claude phân loại rồi điền giúp.
+- `pools`: địa chỉ pool DEX của token (PancakeSwap, Uniswap), nếu có.
+- `exchanges`: ví nóng của Binance, OKX, Bybit, Gate, MEXC, Bitget. Danh sách này chưa đầy đủ; thấy ví nào có nhãn sàn trên explorer thì thêm vào.
+
+Giới hạn cần biết: không tự biết ví nào là của đội dev (phải có nhãn ở `watch`); token nằm trong contract vesting/multisig chỉ thấy khi nó được chuyển ra; nạp lên sàn chưa chắc là bán ngay; node RPC công khai có thể chậm hoặc giới hạn, khi đó đặt node riêng ở `CHAIN_RPC_BSC` / `CHAIN_RPC_ETH`. Khi chạy lần đầu nó đọc lại khoảng 20.000 block gần nhất để học ví nạp.
+
+## Nhận xét của Claude trên cảnh báo (tuỳ chọn, cần API key)
+
+Điền `ANTHROPIC_API_KEY=` trong `.env` (tạo key ở https://platform.claude.com, tự dán vào file, **không gửi key qua chat**), rồi `docker compose up -d`. Khi có cảnh báo premium + OI hoặc nạp lên sàn, Claude nhận số liệu dòng tiền hiện tại và gửi thêm một tin Telegram ngắn giải thích. Claude **chỉ nhận xét, không đặt lệnh**. Mặc định dùng `claude-opus-5-5`, tối đa `CLAUDE_MAX_CALLS_PER_HOUR=6` lần gọi mỗi giờ cho mỗi container (mỗi lần khoảng vài nghìn token, cỡ 0,01 đến 0,03 USD). Bỏ trống key thì mọi thứ khác vẫn chạy bình thường.
 
 ## Chạy trên máy anh trước, lên VPS chỉ cần đổi cờ
 
@@ -166,7 +204,7 @@ Muốn tắt khẩn cấp: gửi `/stopentry` hoặc `/stop` trên Telegram, ho�
 ## 4. Vận hành
 
 ```bash
-docker compose pull && docker compose up -d   # cập nhật Freqtrade
+docker compose pull freqtrade && docker compose build --pull && docker compose up -d   # cập nhật Freqtrade
 docker compose restart                         # sau khi sửa config.json
 docker compose logs --tail 200                 # xem log
 cp user_data/tradesv3*.sqlite ~/   # sao lưu lịch sử lệnh

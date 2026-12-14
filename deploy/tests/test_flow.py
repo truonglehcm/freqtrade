@@ -89,9 +89,89 @@ def test_alerts_and_cooldown():
     assert a.check(st.snapshot(now + 5)) == []  # cooldown
 
 
+def test_risk_rule():
+    now = 1_000_000.0
+    hot = [1.0] * 72 + [1.3]  # +30% in 72h
+    r = fw.RiskRule()
+    assert r.check(now, 1.3, -1) is None  # no inputs yet
+    r.update(hot, [-0.01] * 4, [100.0] * 12 + [85.0], now)  # premium only -1%
+    assert r.check(now, 1.3, -1) is None
+    r.update([1.0] * 73, [-0.03] * 4, [100.0] * 12 + [85.0], now)  # not hot
+    assert r.check(now, 1.3, -1) is None
+    r.update(hot, [-0.03] * 4, [100.0] * 12 + [95.0], now)  # OI only -5%
+    assert r.check(now, 1.3, -1) is None
+    r.update(hot, [-0.03] * 4, [100.0] * 12 + [85.0], now)
+    stage, text = r.check(now, 1.3, 500)
+    assert stage == "risk" and "không tự vào lệnh" in text
+    assert r.check(now + 2, 1.3, -1) is None  # stage 1 fires once
+    assert r.check(now + 60, 1.4, -1) is None  # new high
+    assert r.check(now + 120, 1.3, 800) is None  # -7% only
+    assert r.check(now + 180, 1.27, 800) is None  # -9% but takers still buying
+    stage, text = r.check(now + 240, 1.27, -800)
+    assert stage == "confirm" and r.as_dict(now + 240)["stage"] == "confirmed"
+    assert r.check(now + 300, 1.2, -800) is None  # stage 2 fires once
+    # stage 2 must come within RISK_WAIT_H; afterwards nothing until re-arm
+    r2 = fw.RiskRule()
+    r2.update(hot, [-0.03] * 4, [100.0] * 12 + [85.0], now)
+    assert r2.check(now, 1.3, -1)[0] == "risk"
+    late = now + fw.RISK_WAIT_S + 10
+    assert r2.check(late, 1.0, -800) is None and r2.as_dict(late)["stage"] == "expired"
+    # stale inputs never arm
+    r3 = fw.RiskRule()
+    r3.update(hot, [-0.03] * 4, [100.0] * 12 + [85.0], now - 7200)
+    assert r3.check(now, 1.3, -1) is None
+
+
 def test_pair_to_symbol():
     assert fw.pair_to_symbol("BTW/USDT:USDT") == "BTWUSDT"
     assert fw.pair_to_symbol("GRVT/USDT:USDT") == "GRVTUSDT"
+
+
+def test_chain_rules():
+    import chainwatch as cw
+
+    HOT, TEAM, DEP, DEP2, POOL, X, Y = ["0x" + c * 40 for c in ("a", "b", "c", "d", "e", "f", "1")]
+    lab = cw.Labels(exchanges={HOT: "Binance"}, watch={TEAM: "Team 1"}, pools={POOL: "Pancake"})
+    st = cw.TokenState("XUSDT", "bsc", "0x" + "9" * 40, lab, supply=1_000_000_000)
+    t, price = 1_000_000.0, 0.1
+    # small retail transfer: nothing
+    assert st.on_transfer(t, X, Y, 1000, "0x1", price) == []
+    # team wallet sends 2M (200k $) to an unknown address: watched-wallet alert, remembered
+    out = st.on_transfer(t + 1, TEAM, DEP, 2_000_000, "0x2", price)
+    assert len(out) == 1 and "Ví theo dõi" in out[0] and "bscscan.com/tx/0x2" in out[0]
+    # that address forwards to Binance: it is a deposit address, the team wallet is named as depositor
+    out = st.on_transfer(t + 600, DEP, HOT, 2_000_000, "0x3", price)
+    assert len(out) == 1 and "NẠP LÊN SÀN" in out[0] and "Team 1" in out[0]
+    assert lab.deposits == {DEP: "Binance"}
+    # next time the deposit address receives, the alert comes immediately, and the sweep is not double counted
+    out = st.on_transfer(t + 700, TEAM, DEP, 1_000_000, "0x4", price)
+    assert len(out) == 1 and "NẠP LÊN SÀN" in out[0]
+    assert st.on_transfer(t + 800, DEP, HOT, 1_000_000, "0x5", price) == []
+    f = st.snapshot(t + 900, price)["flows"]["1h"]
+    assert f["exchange_in"] == 3_000_000 and f["exchange_net_usd"] == 300_000
+    # withdrawal from the exchange and a DEX sale by the team
+    assert "Rút khỏi sàn" in st.on_transfer(t + 900, HOT, Y, 600_000, "0x6", price)[0]
+    assert "Bán trên DEX" in st.on_transfer(t + 901, TEAM, POOL, 10_000, "0x7", price)[0]
+    f = st.snapshot(t + 902, price)["flows"]["1h"]
+    assert f["exchange_net"] == 2_400_000 and f["dex_sell"] == 10_000
+    # net-inflow alert fires once per cooldown
+    assert "DÒNG NẠP RÒNG" in st.netflow_alert(t + 902, price)
+    assert st.netflow_alert(t + 903, price) is None
+    # backfill mode learns but stays silent; small deposits are recorded without an alert
+    assert st.on_transfer(t + 950, X, HOT, 5_000_000, "0x8", price, live=False) == [] and X in lab.deposits
+    assert st.on_transfer(t + 960, Y, DEP2, 100, "0x9", price) == []
+    # without a price the threshold falls back to a share of supply (0.05% = 500k tokens)
+    assert st.on_transfer(t + 970, HOT, Y, 400_000, "0xa", None) == []
+    assert len(st.on_transfer(t + 971, HOT, Y, 600_000, "0xb", None)) == 1
+    # log parsing
+    lg = {
+        "topics": [cw.TRANSFER_TOPIC, "0x" + "0" * 24 + "a" * 40, "0x" + "0" * 24 + "b" * 40],
+        "data": hex(5 * 10**18), "blockNumber": "0x10", "transactionHash": "0xabc",
+    }
+    assert cw.parse_log(lg, 18) == (16, HOT, TEAM, 5.0, "0xabc")
+    assert cw.parse_log({**lg, "topics": lg["topics"][:2]}, 18) is None
+    cfg = cw.load_config(UD / "chain_watch.json")
+    assert set(cfg["tokens"]) == {"BTWUSDT", "GRVTUSDT"} and all(a == a.lower() for a in cfg["exchanges"])
 
 
 def test_strategy_rules():

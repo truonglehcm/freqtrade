@@ -8,6 +8,7 @@ user_data/logs/*
 user_data/data/
 user_data/backtest_results/
 user_data/flow_data/
+user_data/chain_data/
 # runtime dirs Freqtrade creates
 user_data/freqaimodels/
 user_data/hyperopt_results/

@@ -16,6 +16,10 @@ Every 2s it writes user_data/flow_data/<SYMBOL>.json (latest snapshot, read by F
 ./flow) and once a minute appends to user_data/flow_data/history/<SYMBOL>-<YYYYMMDD>.jsonl
 (kept for analysis / FreqAI features later). Unusual flow triggers Telegram alerts.
 
+Crash-risk rule "premium + OI" (alert only, it never opens a trade), checked every 5 minutes:
+  stage 1  price +20% in 72h, perp premium (4h avg) below -2%, OI value down 10% in 12h
+  stage 2  within 12h price falls 8% off its high since stage 1 while 15m taker CVD is negative
+
 Only public market data is used: no API key needed.
 """
 
@@ -33,6 +37,8 @@ from pathlib import Path
 
 import aiohttp
 import websockets
+
+from notify import Commentator, send_telegram
 
 
 log = logging.getLogger("flowwatch")
@@ -58,7 +64,14 @@ ALERT_WHALE_USD = _env_float("FLOW_ALERT_WHALE_USD", 25000)  # one trade
 ALERT_FUNDING = _env_float("FLOW_ALERT_FUNDING", 0.001)  # 0.1% per funding period
 ALERT_PRICE_PCT = _env_float("FLOW_ALERT_PRICE_PCT", 5.0)  # price move in 5m, %
 ALERT_COOLDOWN_S = _env_float("FLOW_ALERT_COOLDOWN_MIN", 15) * 60
-ALERTS_ON = os.environ.get("FLOW_ALERTS", "true").lower() in ("1", "true", "yes", "on")
+
+RISK_ON = os.environ.get("RISK_ALERT", "true").lower() in ("1", "true", "yes", "on")
+RISK_HOT_PCT = _env_float("RISK_HOT_PCT", 20.0)  # price change over 72h, %
+RISK_PREM_PCT = _env_float("RISK_PREM_PCT", -2.0)  # mean perp premium over 4h, %
+RISK_OI_PCT = _env_float("RISK_OI_PCT", -10.0)  # OI value change over 12h, %
+RISK_DROP_PCT = _env_float("RISK_DROP_PCT", 8.0)  # stage 2: drop off the high, %
+RISK_WAIT_S = _env_float("RISK_WAIT_H", 12) * 3600  # stage 2 must come within this
+RISK_REARM_S = _env_float("RISK_REARM_H", 24) * 3600  # no new stage 1 for this long
 
 WINDOWS = {"1m": 60, "5m": 300, "15m": 900, "1h": 3600}
 
@@ -116,6 +129,7 @@ class FlowState:
     last_trade_ts: float = 0.0
     last_book_ts: float = 0.0
     last_mark_ts: float = 0.0
+    risk: "RiskRule" = field(default_factory=lambda: RiskRule())
 
     # ---- event handlers (pure, unit-testable) ----
     def _bucket(self, ts: float) -> Bucket:
@@ -283,6 +297,7 @@ class FlowState:
             "regime_reason": why,
             "recent_whales": list(self.last_whales)[-5:],
             "recent_liquidations": list(self.last_liqs)[-5:],
+            "risk": self.risk.as_dict(now),
         }
 
 
@@ -327,12 +342,81 @@ def classify(
     return "NEUTRAL", f"price {price_chg:+.1f}%, OI {oi_txt}, cvd {cvd_ratio:+.2f}"
 
 
+# ---------------------------------------------------------------- crash-risk rule (alert only)
+@dataclass
+class RiskRule:
+    """
+    "Premium + OI" rule from the historical study (717 coins, Apr-Nov 2026): in hours where it held,
+    a drop of 25% or more within 24h followed 44% of the time, against 8.4% for other hot hours.
+    It was a loser often enough that it only raises alerts; it never opens a trade.
+    """
+
+    ret72: float | None = None  # price change over 72h, %
+    prem4: float | None = None  # mean premium of the last 4 hourly closes, %
+    oi12: float | None = None  # OI value change over 12h, %
+    updated: float = 0.0
+    armed_ts: float | None = None
+    high: float | None = None
+    confirmed_ts: float | None = None
+
+    def update(self, closes: list[float], prems: list[float], oi_values: list[float], now: float) -> None:
+        """closes: hourly closes oldest first (>=73); prems: hourly premium closes as fractions; oi_values: hourly OI in USD."""
+        self.ret72 = _pct(closes[-1], closes[-73]) if len(closes) >= 73 else None
+        self.prem4 = sum(prems[-4:]) / 4 * 100 if len(prems) >= 4 else None
+        self.oi12 = _pct(oi_values[-1], oi_values[-13]) if len(oi_values) >= 13 else None
+        self.updated = now
+
+    def conditions_met(self, now: float) -> bool:
+        if None in (self.ret72, self.prem4, self.oi12) or now - self.updated > 1800:
+            return False
+        return self.ret72 >= RISK_HOT_PCT and self.prem4 <= RISK_PREM_PCT and self.oi12 <= RISK_OI_PCT
+
+    def check(self, now: float, price: float | None, cvd15: float) -> tuple[str, str] | None:
+        """Return ("risk" | "confirm", text) when a stage fires, else None."""
+        if not RISK_ON or not price:
+            return None
+        if self.armed_ts is not None and now - self.armed_ts > RISK_REARM_S:
+            self.armed_ts = self.high = self.confirmed_ts = None
+        if self.armed_ts is None:
+            if not self.conditions_met(now):
+                return None
+            self.armed_ts, self.high, self.confirmed_ts = now, price, None
+            return "risk", (
+                f"⚠️ RỦI RO SẬP (luật premium + OI): giá {self.ret72:+.0f}%/72h, premium 4h {self.prem4:+.2f}%, "
+                f"OI {self.oi12:+.0f}%/12h. Trong lịch sử, 44% lần có tín hiệu này giá giảm từ 25% trong 24h "
+                f"(bình thường 8%). Chỉ là cảnh báo, bot không tự vào lệnh."
+            )
+        self.high = max(self.high or price, price)
+        if self.confirmed_ts is None and now - self.armed_ts <= RISK_WAIT_S:
+            if price <= self.high * (1 - RISK_DROP_PCT / 100) and cvd15 < 0:
+                self.confirmed_ts = now
+                return "confirm", (
+                    f"🔻 XÁC NHẬN (luật premium + OI): giá {price} đã rơi {(_pct(price, self.high)):.1f}% từ đỉnh "
+                    f"{self.high} và CVD 15 phút âm ({cvd15:+,.0f} $). Mô phỏng quá khứ: 48 lệnh short, thắng 60%, "
+                    f"chưa đủ chắc để tự động. Chỉ là cảnh báo, bot không tự vào lệnh."
+                )
+        return None
+
+    def as_dict(self, now: float) -> dict:
+        rnd = lambda x: None if x is None else round(x, 2)  # noqa: E731
+        stage = "off"
+        if self.armed_ts is not None:
+            stage = "confirmed" if self.confirmed_ts else ("armed" if now - self.armed_ts <= RISK_WAIT_S else "expired")
+        return {
+            "ret72_pct": rnd(self.ret72),
+            "premium4h_pct": rnd(self.prem4),
+            "oi_usd_12h_pct": rnd(self.oi12),
+            "conditions_met": self.conditions_met(now),
+            "stage": stage,
+            "armed_ts": None if self.armed_ts is None else int(self.armed_ts),
+            "high_since_armed": self.high,
+        }
+
+
 # ---------------------------------------------------------------- alerts
 class Alerter:
     def __init__(self, session: aiohttp.ClientSession):
         self.session = session
-        self.token = os.environ.get("TELEGRAM_TOKEN", "")
-        self.chat_id = os.environ.get("TELEGRAM_CHAT_ID", "")
         self.last_sent: dict[str, float] = {}
         self.last_regime: dict[str, str] = {}
 
@@ -372,19 +456,8 @@ class Alerter:
         return out
 
     async def send(self, sym: str, lines: list[str], score: float) -> None:
-        if not (ALERTS_ON and lines and self.token and self.chat_id):
-            return
-        text = f"📊 {sym} | flow score {score:+.2f}\n" + "\n".join(f"• {x}" for x in lines)
-        try:
-            async with self.session.post(
-                f"https://api.telegram.org/bot{self.token}/sendMessage",
-                json={"chat_id": self.chat_id, "text": text, "disable_notification": False},
-                timeout=aiohttp.ClientTimeout(total=10),
-            ) as r:
-                if r.status != 200:
-                    log.warning("telegram send failed: HTTP %s", r.status)
-        except Exception as e:  # never let alerts kill the monitor
-            log.warning("telegram send failed: %s", e)
+        if lines:
+            await send_telegram(self.session, f"📊 {sym} | flow score {score:+.2f}\n" + "\n".join(f"• {x}" for x in lines))
 
 
 # ---------------------------------------------------------------- IO loops
@@ -427,9 +500,28 @@ async def bootstrap_oi(session: aiohttp.ClientSession, states: dict[str, FlowSta
             log.warning("OI history %s failed: %s", sym, e)
 
 
+async def update_risk(session: aiohttp.ClientSession, sym: str, st: FlowState) -> None:
+    """Hourly inputs of the premium + OI rule: 72h of price, 4h of premium, 12h of OI value."""
+    try:
+        kl = await _get(session, "/fapi/v1/klines", symbol=sym, interval="1h", limit=73)
+        pr = await _get(session, "/fapi/v1/premiumIndexKlines", symbol=sym, interval="1h", limit=4)
+        oi = await _get(session, "/futures/data/openInterestHist", symbol=sym, period="1h", limit=13)
+        oi = sorted(oi, key=lambda x: x["timestamp"])
+        st.risk.update(
+            [float(k[4]) for k in kl], [float(k[4]) for k in pr], [float(r["sumOpenInterestValue"]) for r in oi], time.time()
+        )
+    except Exception as e:
+        log.warning("risk inputs %s failed: %s", sym, e)
+
+
 async def rest_loop(session: aiohttp.ClientSession, states: dict[str, FlowState]) -> None:
     await bootstrap_oi(session, states)
+    tick = 0
     while True:
+        if RISK_ON and tick % 5 == 0:
+            for sym, st in states.items():
+                await update_risk(session, sym, st)
+        tick += 1
         for sym, st in states.items():
             try:
                 oi = await _get(session, "/fapi/v1/openInterest", symbol=sym)
@@ -453,10 +545,18 @@ def _write_atomic(path: Path, data: dict) -> None:
     os.replace(tmp, path)
 
 
-async def writer_loop(states: dict[str, FlowState], alerter: Alerter) -> None:
+async def send_risk_alert(alerter: Alerter, claude: Commentator, sym: str, text: str, snap: dict) -> None:
+    await send_telegram(alerter.session, f"{sym}\n{text}")
+    note = await claude.comment(f"{sym}: {text}", snap)
+    if note:
+        await send_telegram(alerter.session, f"🤖 Claude về {sym}:\n{note}")
+
+
+async def writer_loop(states: dict[str, FlowState], alerter: Alerter, claude: Commentator) -> None:
     hist_dir = OUT_DIR / "history"
     hist_dir.mkdir(parents=True, exist_ok=True)
     last_minute = 0
+    tasks: set = set()
     while True:
         now = time.time()
         minute = int(now // 60)
@@ -468,6 +568,12 @@ async def writer_loop(states: dict[str, FlowState], alerter: Alerter) -> None:
                 with (hist_dir / f"{sym}-{day}.jsonl").open("a") as f:
                     f.write(json.dumps(snap, ensure_ascii=False) + "\n")
             await alerter.send(sym, alerter.check(snap), snap["flow_score"])
+            fired = None if snap["stale"] else st.risk.check(now, snap["price"], snap["windows"]["15m"]["cvd_usd"])
+            if fired:
+                log.info("risk alert %s: %s", sym, fired[0])
+                snap["risk"] = st.risk.as_dict(now)
+                tasks.add(t := asyncio.create_task(send_risk_alert(alerter, claude, sym, fired[1], snap)))
+                t.add_done_callback(tasks.discard)
         last_minute = minute
         await asyncio.sleep(2)
 
@@ -514,7 +620,7 @@ async def main() -> None:
             ws_loop("market", market, on_market),
             ws_loop("public", public, on_public),
             rest_loop(session, states),
-            writer_loop(states, alerter),
+            writer_loop(states, alerter, Commentator()),
         )
 
 

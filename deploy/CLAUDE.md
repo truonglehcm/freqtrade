@@ -25,7 +25,17 @@ which calls the bot's REST API inside the container. Never print or copy values 
 - regime: PUMP_NEW_LONGS, SHORT_SQUEEZE, DISTRIBUTION (price up but takers/whales selling, typical of a
   team unloading), DUMP_NEW_SHORTS, LONG_FLUSH, ACCUMULATION, NEUTRAL.
 - When analysing, combine ./flow with `./bot pair_candles <pair> 5m`, state the numbers you rely on, and
-  say when data is stale. This is market microstructure, not on-chain wallet tracking.
+  say when data is stale. This is market microstructure; on-chain wallets are covered by ./chain.
+- `./flow GRVT --json` has a `risk` block: the "premium + OI" crash-risk rule (alert only, never a trade).
+
+## On-chain token flow (do freely)
+```
+./chain              # per token: exchange deposits/withdrawals net over 1h/6h/24h, recent notable transfers
+./chain BTW --json   # every field
+```
+- Labels live in `user_data/chain_watch.json` (`watch` = team/top-holder wallets, `pools`, `exchanges`).
+  When the owner gives you wallet addresses to follow, add them there; the container reloads on its own.
+- A deposit to an exchange means tokens are ready to sell, not that they were sold. Say so.
 
 ## Actions (change the bot)
 ```
