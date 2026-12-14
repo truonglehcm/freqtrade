@@ -136,6 +136,16 @@ Database tự tách: dry-run ghi vào `user_data/tradesv3.dryrun.sqlite`, tiền
 
 ## 2a. Chạy thử trên máy anh
 
+**Cách nhanh (Windows + WSL, Linux, macOS):** mở Docker Desktop, bật *Settings > Resources > WSL integration* cho bản Ubuntu, rồi trong WSL:
+
+```bash
+cd ~ && git clone -b claude/project-thread-600etf https://github.com/truonglehcm/freqtrade.git
+cd freqtrade/deploy && bash setup.sh
+```
+
+`setup.sh` tạo `.env`, tự sinh mật khẩu API, hỏi token Telegram, chat id và Claude API key (không hiện lên màn hình, chỉ ghi vào `.env`), gửi tin Telegram thử, build rồi khởi động. Nó không đụng tới `DRY_RUN`. Chạy lại bao nhiêu lần cũng được, nó chỉ hỏi những giá trị còn trống. Các bước thủ công tương đương ở dưới.
+
+
 1. Cài [Docker Desktop](https://www.docker.com/products/docker-desktop/) (Windows/macOS) và Git.
 2. Mở Terminal (Windows: PowerShell):
    ```bash
