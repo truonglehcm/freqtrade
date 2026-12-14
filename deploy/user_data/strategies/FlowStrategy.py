@@ -13,6 +13,10 @@ Exit (custom_exit, every loop): flow flips against the position (score past -FLO
 SHORT_SQUEEZE / PUMP_NEW_LONGS for shorts). Stoploss, ROI, leverage and protections come from
 SafeSampleStrategy.
 
+On-chain gate (from the "chain" container, when its data is fresh): insider wallets or heavy net deposits
+moving tokens to exchanges block new longs and close open longs; heavy net withdrawals block new shorts.
+Without chain data the gate does nothing.
+
 Thresholds are environment variables (see .env.example). This is a first version to be validated
 with dry-run and a tiny live test; it is NOT a proven profitable strategy.
 """
@@ -41,6 +45,8 @@ MAX_FUNDING_LONG = _f("FLOW_MAX_FUNDING_LONG", 0.0005)  # 0.05% / period
 MIN_FUNDING_SHORT = _f("FLOW_MIN_FUNDING_SHORT", -0.0005)
 MAX_SPREAD_PCT = _f("FLOW_MAX_SPREAD_PCT", 0.3)
 MAX_AGE_S = _f("FLOW_MAX_AGE_S", 20)
+CHAIN_MAX_AGE_S = _f("CHAIN_MAX_AGE_S", 600)
+CHAIN_GATE = os.environ.get("CHAIN_GATE", "true").lower() in ("1", "true", "yes", "on")
 
 NO_LONG = {"DISTRIBUTION", "LONG_FLUSH", "DUMP_NEW_SHORTS"}
 NO_SHORT = {"SHORT_SQUEEZE", "PUMP_NEW_LONGS", "ACCUMULATION"}
@@ -69,9 +75,27 @@ class FlowStrategy(SafeSampleStrategy):
             return None
         return snap
 
-    def _side_allowed(self, snap: dict | None, side: str) -> tuple[bool, str]:
+    def _chain_signal(self, pair: str) -> dict:
+        """On-chain signal for the pair's token, or {} when off, missing or stale."""
+        if not CHAIN_GATE:
+            return {}
+        path = Path(self.config["user_data_dir"]) / "chain_data" / f"{_symbol(pair)}.json"
+        try:
+            snap = json.loads(path.read_text())
+        except (OSError, ValueError):
+            return {}
+        if snap.get("stale") or time.time() - snap.get("ts", 0) > CHAIN_MAX_AGE_S:
+            return {}
+        return snap.get("signal") or {}
+
+    def _side_allowed(self, snap: dict | None, side: str, chain: dict | None = None) -> tuple[bool, str]:
         if snap is None:
             return False, "no fresh flow data"
+        chain = chain or {}
+        if side == "long" and chain.get("block_long"):
+            return False, f"on-chain: {chain.get('why')}"
+        if side == "short" and chain.get("block_short"):
+            return False, f"on-chain: {chain.get('why')}"
         spread = snap.get("spread_pct")
         if spread is not None and spread > MAX_SPREAD_PCT:
             return False, f"spread {spread}% too wide"
@@ -99,11 +123,12 @@ class FlowStrategy(SafeSampleStrategy):
         if dataframe.empty or self.dp.runmode.value not in ("live", "dry_run"):
             return dataframe  # flow data only exists live; nothing to backtest yet
         snap = self._flow(metadata["pair"])
+        chain = self._chain_signal(metadata["pair"])
         rsi = dataframe["rsi"].iloc[-1]
         last = dataframe.index[-1]
-        if self._side_allowed(snap, "long")[0] and rsi < 75:
+        if self._side_allowed(snap, "long", chain)[0] and rsi < 75:
             dataframe.loc[last, ["enter_long", "enter_tag"]] = (1, f"flow_long {snap['regime']}")
-        elif self.can_short and self._side_allowed(snap, "short")[0] and rsi > 25:
+        elif self.can_short and self._side_allowed(snap, "short", chain)[0] and rsi > 25:
             dataframe.loc[last, ["enter_short", "enter_tag"]] = (1, f"flow_short {snap['regime']}")
         return dataframe
 
@@ -125,13 +150,16 @@ class FlowStrategy(SafeSampleStrategy):
         **kwargs,
     ) -> bool:
         # Re-check with the newest snapshot right before the order goes out.
-        ok, why = self._side_allowed(self._flow(pair), side)
+        ok, why = self._side_allowed(self._flow(pair), side, self._chain_signal(pair))
         if not ok:
             self.dp.send_msg(f"{pair}: bỏ lệnh {side} ({why})")
         return ok
 
     def custom_exit(self, pair: str, trade, current_time: datetime, current_rate: float,
                     current_profit: float, **kwargs):
+        chain = self._chain_signal(pair)
+        if not trade.is_short and chain.get("block_long"):
+            return "onchain_exit insider_inflow"
         snap = self._flow(pair)
         if snap is None:
             return None  # keep stoploss / ROI in charge when data is missing

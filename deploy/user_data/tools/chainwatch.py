@@ -15,6 +15,14 @@ user_data/chain_watch.json it reads the token contract's Transfer events from a 
 Deposit addresses are learned automatically: when wallet D sends to a known hot wallet, D is a
 deposit address, and whoever sent D a large amount in the previous hours is reported as the depositor.
 
+Fully automatic: at start and then once a day it reads the token's whole transfer history
+(chainscan.py), works out the insider wallets (mint recipient, large-transfer tree, same-source
+clusters, top holders) and DEX pools, and starts watching them. Nothing has to be filled in by hand;
+addresses in chain_watch.json are added on top. Once a day it sends a Telegram brief.
+
+The snapshot carries a "signal" block that FlowStrategy reads: insider / exchange inflow blocks new
+longs (and closes open ones), heavy exchange outflow blocks new shorts.
+
 Output: user_data/chain_data/<SYMBOL>.json (net flow over 1h/6h/24h, recent events), read by ./chain;
 user_data/chain_data/events-<SYMBOL>.jsonl; Telegram alerts. It only observes and alerts. It never trades.
 """
@@ -69,6 +77,11 @@ ALERT_WATCH_USD = _env_float("CHAIN_ALERT_WATCH_USD", 5000)  # a watched wallet 
 ALERT_NETFLOW_USD = _env_float("CHAIN_ALERT_NETFLOW_USD", 150000)  # net exchange inflow over 1h
 ALERT_PCT_SUPPLY = _env_float("CHAIN_ALERT_PCT_SUPPLY", 0.05)  # used instead of USD when no price is known
 COOLDOWN_S = _env_float("CHAIN_ALERT_COOLDOWN_MIN", 30) * 60
+SCAN_ON = os.environ.get("CHAIN_AUTO_SCAN", "true").lower() in ("1", "true", "yes", "on")
+SCAN_EVERY_S = _env_float("CHAIN_SCAN_EVERY_H", 24) * 3600
+INSIDER_PCT = _env_float("CHAIN_INSIDER_PCT", 0.05)  # insider tokens sent to sale venues in 6h, % of supply -> no longs
+OUTFLOW_PCT = _env_float("CHAIN_OUTFLOW_PCT", 0.3)  # net exchange outflow in 6h, % of supply -> no shorts
+BRIEF_HOUR_UTC = _env_float("BRIEF_HOUR_UTC", 1)  # daily Telegram brief (1 UTC = 08:00 Vietnam); -1 = off
 PENDING_S = 6 * 3600  # how long a large transfer is remembered while waiting for the receiver to deposit
 
 WINDOWS = {"1h": 3600, "6h": 6 * 3600, "24h": 24 * 3600}
@@ -132,6 +145,9 @@ class TokenState:
         link = f"{EXPLORER.get(self.chain, '')}/tx/{tx}"
         kind = None
 
+        def insider(amount: float) -> None:
+            self.events.append((ts, "insider", amount))
+
         def note(text: str, important: bool) -> None:
             self.noted += 1
             self.recent.append({"ts": int(ts), "kind": kind, "tokens": round(tokens), "from": frm, "to": to, "tx": tx, "text": text})
@@ -146,22 +162,31 @@ class TokenState:
         elif ex_to:
             if frm in L.deposits:
                 return out  # sweep of a known deposit address: already counted when it arrived
-            # frm forwards to a hot wallet -> it is a deposit address. Report who funded it.
-            L.deposits[frm] = L.exchanges[to]
+            # frm forwards to a hot wallet -> it is a deposit address (unless we already know it as
+            # an insider wallet or a pool). Report who funded it.
+            known = frm in L.watch or frm in L.pools
+            if not known:
+                L.deposits[frm] = L.exchanges[to]
             kind = "inflow"
-            funders = [p for p in self.pending.pop(frm, []) if ts - p[0] <= PENDING_S]
+            funders = [] if known else [p for p in self.pending.pop(frm, []) if ts - p[0] <= PENDING_S]
             if funders:
                 for _, who, amt, _tx in funders:
                     star = "★ " if who in L.watch else ""
+                    if who in L.watch:
+                        insider(amt)
                     note(
                         f"🚨 NẠP LÊN SÀN: {star}{L.name(who)} đã gửi {self._fmt(amt, price)} vào ví nạp {L.exchanges[to]} ({short(frm)})",
                         who in L.watch or self._is_big(amt, ALERT_USD, price),
                     )
             else:
-                note(f"🚨 NẠP LÊN SÀN: {self._fmt(tokens, price)} → {L.exchanges[to]} (từ {short(frm)})", self._is_big(tokens, ALERT_USD, price))
+                if frm in L.watch:
+                    insider(tokens)
+                note(f"🚨 NẠP LÊN SÀN: {self._fmt(tokens, price)} → {L.exchanges[to]} (từ {L.name(frm) if known else short(frm)})", frm in L.watch or self._is_big(tokens, ALERT_USD, price))
         elif to in L.deposits:
             kind = "inflow"
             star = "★ " if frm in L.watch else ""
+            if frm in L.watch:
+                insider(tokens)
             note(
                 f"🚨 NẠP LÊN SÀN: {star}{L.name(frm)} gửi {self._fmt(tokens, price)} vào ví nạp {L.deposits[to]} ({short(to)})",
                 frm in L.watch or self._is_big(tokens, ALERT_USD, price),
@@ -171,6 +196,8 @@ class TokenState:
             note(f"📤 Rút khỏi sàn: {self._fmt(tokens, price)} từ {L.exchanges[frm]} → {L.name(to)}", self._is_big(tokens, ALERT_USD, price))
         elif to in L.pools:
             kind = "dex_sell"
+            if frm in L.watch:
+                insider(tokens)
             note(f"🔁 Bán trên DEX: {L.name(frm)} đưa {self._fmt(tokens, price)} vào {L.pools[to]}", frm in L.watch or self._is_big(tokens, ALERT_USD, price))
         elif frm in L.pools:
             kind = "dex_buy"
@@ -195,7 +222,7 @@ class TokenState:
             del self.pending[k]
 
     def netflow(self, now: float, seconds: int) -> dict:
-        tot = {"inflow": 0.0, "outflow": 0.0, "dex_sell": 0.0, "dex_buy": 0.0, "mint": 0.0}
+        tot = {"inflow": 0.0, "outflow": 0.0, "dex_sell": 0.0, "dex_buy": 0.0, "mint": 0.0, "insider": 0.0}
         for ts, kind, tokens in self.events:
             if ts > now - seconds:
                 tot[kind] += tokens
@@ -215,6 +242,8 @@ class TokenState:
                 "dex_sell": round(t["dex_sell"]),
                 "dex_buy": round(t["dex_buy"]),
                 "mint": round(t["mint"]),
+                "insider_to_market": round(t["insider"]),
+                "insider_to_market_pct_supply": None if not self.supply else round(t["insider"] / self.supply * 100, 4),
             }
         return {
             "symbol": self.symbol,
@@ -226,10 +255,27 @@ class TokenState:
             "price": price,
             "supply": self.supply,
             "flows": flows,
+            "signal": self.signal(now, price),
             "known_deposit_addresses": len(self.labels.deposits),
             "watched_wallets": len(self.labels.watch),
             "recent": list(self.recent)[-15:],
         }
+
+    def signal(self, now: float, price: float | None) -> dict:
+        """What the on-chain flow says about new positions. Read by FlowStrategy."""
+        if not self.supply:
+            return {"block_long": False, "block_short": False, "why": "no supply data"}
+        t1, t6 = self.netflow(now, 3600), self.netflow(now, 6 * 3600)
+        insider6 = t6["insider"] / self.supply * 100
+        net1 = t1["inflow"] - t1["outflow"]
+        net6 = (t6["inflow"] - t6["outflow"]) / self.supply * 100
+        if insider6 >= INSIDER_PCT:
+            return {"block_long": True, "block_short": False, "why": f"ví nội bộ đưa {insider6:.3f}% cung ra sàn/DEX trong 6h"}
+        if net1 > 0 and self._is_big(net1, ALERT_NETFLOW_USD, price):
+            return {"block_long": True, "block_short": False, "why": f"nạp ròng lên sàn 1h {net1:,.0f} token"}
+        if net6 <= -OUTFLOW_PCT:
+            return {"block_long": False, "block_short": True, "why": f"rút ròng khỏi sàn {-net6:.3f}% cung trong 6h"}
+        return {"block_long": False, "block_short": False, "why": "không có dòng token bất thường"}
 
     def netflow_alert(self, now: float, price: float | None) -> str | None:
         t = self.netflow(now, 3600)
@@ -248,6 +294,26 @@ def load_config(path: Path = CONFIG) -> dict:
     for k in ("exchanges", "watch", "pools"):
         cfg[k] = {a.lower(): n for a, n in cfg.get(k, {}).items() if a.lower().startswith("0x") and len(a) == 42}
     return cfg
+
+
+def load_auto(symbol: str) -> dict:
+    """Wallets and pools found by the automatic history scan for this token."""
+    try:
+        d = json.loads((OUT_DIR / f"auto-{symbol}.json").read_text())
+        return {"watch": d.get("watch", {}), "pools": d.get("pools", {})}
+    except Exception:
+        return {"watch": {}, "pools": {}}
+
+
+def apply_labels(st: "TokenState", cfg: dict) -> None:
+    """Labels = automatic scan result, overridden by what the owner wrote in chain_watch.json."""
+    auto = load_auto(st.symbol)
+    st.labels.exchanges = dict(cfg["exchanges"])
+    st.labels.pools = {**{a: "DEX pool (tự nhận diện)" for a in auto["pools"]}, **cfg["pools"]}
+    st.labels.watch = {a: n for a, n in {**auto["watch"], **cfg["watch"]}.items() if a not in st.labels.pools and a not in st.labels.exchanges}
+    for a in list(st.labels.deposits):
+        if a in st.labels.pools or a in st.labels.watch:
+            del st.labels.deposits[a]
 
 
 def labels_for(cfg: dict, learned: dict[str, str]) -> Labels:
@@ -412,10 +478,84 @@ async def reload_loop(states: list[TokenState]) -> None:
             if m != mtime:
                 mtime, cfg = m, load_config()
                 for st in states:
-                    st.labels.exchanges, st.labels.watch, st.labels.pools = dict(cfg["exchanges"]), dict(cfg["watch"]), dict(cfg["pools"])
+                    apply_labels(st, cfg)
                 log.info("reloaded labels: %d exchange, %d watched, %d pools", len(cfg["exchanges"]), len(cfg["watch"]), len(cfg["pools"]))
         except Exception as e:
             log.warning("could not reload %s: %s", CONFIG.name, e)
+
+
+async def scan_loop(session, rpc: Rpc, st: TokenState, tok: dict) -> None:
+    """Find the insider wallets from the token's full history, now and then once a day."""
+    import chainscan
+
+    known: set[str] = set(load_auto(st.symbol)["watch"])
+    first = not known
+    while True:
+        try:
+            cfg = load_config()
+            out = await chainscan.scan_token(rpc, st.symbol, tok, cfg)
+            _write_atomic(OUT_DIR / f"auto-{st.symbol}.json", {"ts": int(time.time()), "watch": out["watch"], "pools": out["pools"]})
+            apply_labels(st, cfg)
+            new = set(out["watch"]) - known
+            log.info("%s: scan done, %d transfers, %d wallets watched (%d new)", st.symbol, out["transfers"], len(st.labels.watch), len(new))
+            if first or new:
+                lines = [f"   {short(a)}  {out['watch'][a]}" for a in list(new)[:12]]
+                await send_telegram(
+                    session,
+                    f"⛓ {st.symbol}: đã quét {out['transfers']:,} lệnh chuyển. Cây nội bộ {out['tree_wallets']} ví, đang giữ "
+                    f"{out['tree_held_pct']}% cung, đã đưa lên sàn {out['tree_to_exchange_pct']}% cung.\n"
+                    f"Đang canh {len(st.labels.watch)} ví" + (f", mới thêm {len(new)}:\n" + "\n".join(lines) if new else "."),
+                )
+            known, first = set(out["watch"]), False
+        except Exception as e:
+            log.warning("%s: history scan failed: %s", st.symbol, str(e)[:300])
+            if first:
+                await send_telegram(session, f"⛓ {st.symbol}: chưa quét được lịch sử on-chain ({str(e)[:150]}). Sẽ thử lại sau 1 giờ; cảnh báo nạp sàn vẫn chạy.")
+                first = False
+            await asyncio.sleep(3600)
+            continue
+        await asyncio.sleep(SCAN_EVERY_S)
+
+
+def brief_text(states: list[TokenState], now: float) -> tuple[str, dict]:
+    lines, ctx = ["🗞 Bản tin 24h"], {}
+    for st in states:
+        price = read_price(st.symbol)
+        snap = st.snapshot(now, price)
+        f24 = snap["flows"]["24h"]
+        try:
+            fl = json.loads((FLOW_DIR / f"{st.symbol}.json").read_text())
+        except Exception:
+            fl = {}
+        risk = fl.get("risk") or {}
+        usd = "" if f24["exchange_net_usd"] is None else f" (≈ {f24['exchange_net_usd']:+,} $)"
+        lines += [
+            f"\n{st.symbol}  giá {fl.get('price', '-')}  flow {fl.get('flow_score', '-')}  [{fl.get('regime', '-')}]",
+            f"  on-chain 24h: lên sàn {f24['exchange_in']:,}, rút {f24['exchange_out']:,}, ròng {f24['exchange_net']:+,}{usd}",
+            f"  ví nội bộ đưa ra sàn/DEX 24h: {f24['insider_to_market']:,} ({f24['insider_to_market_pct_supply']}% cung); đang canh {len(st.labels.watch)} ví",
+            f"  luật premium + OI: {risk.get('stage', '-')} (giá 72h {risk.get('ret72_pct')}%, premium {risk.get('premium4h_pct')}%, OI 12h {risk.get('oi_usd_12h_pct')}%)",
+            f"  tín hiệu on-chain cho bot: {snap['signal']['why']}",
+        ]
+        ctx[st.symbol] = {"onchain": snap, "futures_flow": fl}
+    return "\n".join(lines), ctx
+
+
+async def brief_loop(session, claude: Commentator, states: list[TokenState]) -> None:
+    if BRIEF_HOUR_UTC < 0:
+        return
+    while True:
+        now = time.time()
+        nxt = now - now % 86400 + BRIEF_HOUR_UTC * 3600
+        await asyncio.sleep((nxt - now) % 86400 or 86400)
+        try:
+            text, ctx = brief_text(states, time.time())
+            await send_telegram(session, text)
+            note = await claude.comment("Bản tin hằng ngày. Tóm tắt điều đáng chú ý nhất trong 24 giờ qua cho từng đồng.\n" + text, ctx)
+            if note:
+                await send_telegram(session, f"🤖 Claude:\n{note}")
+        except Exception as e:
+            log.warning("daily brief failed: %s", e)
+        await asyncio.sleep(60)
 
 
 async def main() -> None:
@@ -436,11 +576,14 @@ async def main() -> None:
                 learned = {}
             rpcs.setdefault(chain, Rpc(session, chain))
             st = TokenState(sym, chain, contract, labels_for(cfg, learned))
+            apply_labels(st, cfg)
             states.append(st)
             jobs.append(token_loop(session, claude, rpcs[chain], st, learned_path))
+            if SCAN_ON:
+                jobs.append(scan_loop(session, rpcs[chain], st, t))
         if not jobs:
             raise SystemExit(f"No tokens with a contract address in {CONFIG}")
-        await asyncio.gather(reload_loop(states), *jobs)
+        await asyncio.gather(reload_loop(states), brief_loop(session, claude, states), *jobs)
 
 
 if __name__ == "__main__":

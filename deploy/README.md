@@ -95,19 +95,21 @@ Xem bằng lệnh: `./chain`, `./chain BTW`, `./chain GRVT --json` (nạp/rút r
 Cấu hình ở `user_data/chain_watch.json` (sửa xong lưu lại, container tự nạp lại trong 30 giây):
 
 - `tokens`: BTW ở BNB Chain `0x444045B0EE1ee319A660a5E3d604CA0ffA35ACaA`, GRVT ở Ethereum `0xad29f2723fcdbcf665f210f25e06f97477e417cf`. **Anh đối chiếu lại hai địa chỉ này** với trang chính thức của dự án hoặc CoinGecko trước khi tin cảnh báo.
-- `watch`: **đang trống**. Cách nhanh nhất là `./chain scan` ở dưới. Cách tay: mở trang Holders của token trên [BscScan](https://bscscan.com/token/0x444045B0EE1ee319A660a5E3d604CA0ffA35ACaA#balances) và [Etherscan](https://etherscan.io/token/0xad29f2723fcdbcf665f210f25e06f97477e417cf#balances), chép 10 đến 20 ví lớn nhất không phải sàn, không phải pool, không phải contract khoá token, theo mẫu `"0x...": "Top 3"`. Hoặc dán danh sách cho Claude để Claude phân loại rồi điền giúp.
+- `watch`: để trống cũng được, container tự tìm (mục dưới). Muốn thêm tay: mở trang Holders của token trên [BscScan](https://bscscan.com/token/0x444045B0EE1ee319A660a5E3d604CA0ffA35ACaA#balances) và [Etherscan](https://etherscan.io/token/0xad29f2723fcdbcf665f210f25e06f97477e417cf#balances), chép 10 đến 20 ví lớn nhất không phải sàn, không phải pool, không phải contract khoá token, theo mẫu `"0x...": "Top 3"`. Hoặc dán danh sách cho Claude để Claude phân loại rồi điền giúp.
 - `pools`: địa chỉ pool DEX của token (PancakeSwap, Uniswap), nếu có.
 - `exchanges`: ví nóng của Binance, OKX, Bybit, Gate, MEXC, Bitget. Danh sách này chưa đầy đủ; thấy ví nào có nhãn sàn trên explorer thì thêm vào.
 
-### Tự tìm ví đội dev: `./chain scan`
+### Tự động hoàn toàn: tự tìm ví đội dev, tự canh, tự nối vào bot
 
-```bash
-./chain scan BTW            # quét toàn bộ lịch sử chuyển token, in báo cáo (chưa ghi gì)
-./chain scan BTW --apply    # ghi các ví đề xuất vào "watch" để container chain canh
-./chain scan GRVT --apply
-```
+Anh không phải điền ví nào. Sau `docker compose up -d`, container `chain` tự làm:
 
-Lệnh này đọc mọi lệnh chuyển từ lúc token được tạo và dựng lại: top ví đang giữ (đã bỏ sàn, ví nạp, pool), **cây nội bộ** (ví nhận token từ ví nhận mint, trực tiếp hoặc qua tối đa 3 lần chuyển lớn từ 0,1% cung), **cụm ví cùng nguồn** (từ 3 ví nhận phần lớn token từ cùng một ví), và mỗi ví đã đưa bao nhiêu lên sàn hay vào DEX. Lần đầu có thể mất từ vài phút tới cả giờ trên node công khai; dừng giữa chừng thì chạy lại sẽ tiếp tục. Nếu node không cho tra block tạo contract, lệnh sẽ chỉ cách lấy số block từ explorer để chạy với `--from-block`. Anh nên đọc báo cáo trước khi `--apply`: contract có rất nhiều lệnh chuyển ra được liệt kê riêng là "có vẻ là pool", cần anh xác nhận rồi thêm vào `pools`.
+1. **Quét lịch sử** token từ lúc phát hành (lúc khởi động, rồi mỗi 24 giờ). Nếu node không cho tra block tạo contract, nó tự quét lùi cho tới khi tìm đủ toàn bộ lượng token đã mint. Lần đầu có thể mất từ vài phút tới cả giờ; dừng giữa chừng thì lần sau chạy tiếp.
+2. **Tìm ví nội bộ**: ví nhận mint, cây ví nhận token qua tối đa 3 lần chuyển lớn (từ 0,1% cung), cụm từ 3 ví cùng nguồn, top 30 ví đang giữ. Contract có rất nhiều lệnh chuyển ra được coi là pool DEX.
+3. **Tự canh** các ví đó và báo Telegram kết quả quét, sau đó báo mỗi khi có ví mới.
+4. **Nối vào bot** (FlowStrategy): khi ví nội bộ đưa từ `CHAIN_INSIDER_PCT` % cung ra sàn/DEX trong 6 giờ, hoặc nạp ròng lên sàn 1 giờ vượt ngưỡng, bot **không mở long và đóng long đang mở**. Khi rút ròng khỏi sàn vượt `CHAIN_OUTFLOW_PCT` % cung trong 6 giờ, bot không mở short. Tắt bằng `CHAIN_GATE=false`.
+5. **Bản tin mỗi ngày** lúc 08:00 giờ Việt Nam: giá, dòng tiền, on-chain 24 giờ, trạng thái luật premium + OI, kèm nhận xét của Claude nếu có key.
+
+Muốn xem báo cáo quét đầy đủ: `./chain scan BTW`. Ví anh tự thêm vào `chain_watch.json` được cộng thêm và có ưu tiên hơn kết quả tự động.
 
 Giới hạn cần biết: `./chain scan` suy ra ví nội bộ từ đường đi của token chứ không biết danh tính, nên có thể lẫn ví quỹ đầu tư hay ví airdrop; token nằm trong contract vesting/multisig chỉ thấy khi nó được chuyển ra; nạp lên sàn chưa chắc là bán ngay; node RPC công khai có thể chậm hoặc giới hạn, khi đó đặt node riêng ở `CHAIN_RPC_BSC` / `CHAIN_RPC_ETH`. Khi chạy lần đầu nó đọc lại khoảng 20.000 block gần nhất để học ví nạp.
 

@@ -36,8 +36,10 @@ which calls the bot's REST API inside the container. Never print or copy values 
 - Labels live in `user_data/chain_watch.json` (`watch` = team/top-holder wallets, `pools`, `exchanges`).
   When the owner gives you wallet addresses to follow, add them there; the container reloads on its own.
 - A deposit to an exchange means tokens are ready to sell, not that they were sold. Say so.
-- `./chain scan BTW` rebuilds holders, the insider tree and wallet clusters from the token's full history
-  (read-only, slow the first time). `--apply` writes the suggested wallets into `watch`: use it when the owner agrees.
+- The chain container finds the insider wallets by itself (history scan at start and daily) and watches them.
+  `./chain scan BTW` prints the full scan report (read-only, slow the first time).
+- `./chain BTW --json` has a `signal` block. FlowStrategy obeys it: `block_long` = no new longs and open longs
+  are closed; `block_short` = no new shorts. Mention it when explaining why the bot did or did not trade.
 
 ## Actions (change the bot)
 ```

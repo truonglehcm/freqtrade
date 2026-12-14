@@ -39,6 +39,9 @@ TREE_MIN_PCT = cw._env_float("CHAIN_TREE_MIN_PCT", 0.1)  # a transfer this big (
 TREE_MAX_HOPS = int(cw._env_float("CHAIN_TREE_MAX_HOPS", 3))
 WATCH_MIN_PCT = cw._env_float("CHAIN_WATCH_MIN_PCT", 0.05)  # suggest wallets holding at least this % of supply
 TOP_N = int(cw._env_float("CHAIN_TOP_N", 30))
+# Backward scan (node without old state) stops when the mints found add up to the whole supply and a
+# few quiet days follow, or after this many days without any transfer.
+EMPTY_DAYS = cw._env_float("CHAIN_SCAN_EMPTY_DAYS", 120)
 BUSY_OUT = 200  # a contract with more outgoing transfers than this is treated as a pool / router
 
 
@@ -219,7 +222,7 @@ async def scan_logs(rpc: cw.Rpc, contract: str, cache: Path, start: int, head: i
     rows, pos = [], start
     if cache.exists() and pos_file.exists():
         saved = json.loads(pos_file.read_text())
-        if saved.get("start", start) <= start:
+        if saved.get("start", start) <= start or "lowest" in saved:
             rows = [json.loads(x) for x in cache.read_text().splitlines() if x]
             start, pos = saved["start"], saved["next"]
         else:
@@ -236,10 +239,8 @@ async def scan_logs(rpc: cw.Rpc, contract: str, cache: Path, start: int, head: i
                 chunk //= 2
                 continue
             for lg in logs:
-                t = lg.get("topics", [])
-                if len(t) == 3 and not lg.get("removed"):
-                    raw = int(lg["data"], 16) if lg.get("data") not in (None, "0x") else 0  # exact integer
-                    row = [int(lg["blockNumber"], 16), cw._topic_addr(t[1]), cw._topic_addr(t[2]), str(raw), lg["transactionHash"]]
+                row = log_row(lg)
+                if row:
                     rows.append(row)
                     f.write(json.dumps(row) + "\n")
             f.flush()
@@ -255,6 +256,72 @@ async def scan_logs(rpc: cw.Rpc, contract: str, cache: Path, start: int, head: i
     return rows
 
 
+async def scan_back(rpc: cw.Rpc, contract: str, cache: Path, head: int, supply_raw: int = 0) -> int:
+    """
+    For nodes that cannot tell when the contract was created: read Transfer logs backwards from the
+    head until EMPTY_DAYS days pass without a single transfer (= before the token existed).
+    Rows go to the cache; returns the first block of the history. Resumable.
+    """
+    pos_file = cache.with_suffix(".pos")
+    saved = json.loads(pos_file.read_text()) if pos_file.exists() else {}
+    top = saved.get("next", head + 1) - 1  # forward scans continue after this block
+    hi = saved.get("back", top)
+    lowest = saved.get("lowest")
+    minted = int(saved.get("minted", 0))  # mints minus burns seen so far
+    try:
+        span = min(200_000, top - 1)
+        per_day = span / max(1.0, (await rpc.block_ts(top) - await rpc.block_ts(top - span))) * 86400
+    except Exception:
+        per_day = 30_000
+    empty_limit, quiet_limit = int(per_day * EMPTY_DAYS), int(per_day * min(3, EMPTY_DAYS))
+    chunk, calls, t0 = SCAN_RANGE, 0, time.time()
+    with cache.open("a") as f:
+        while hi >= 1:
+            lo = max(1, hi - chunk + 1)
+            try:
+                logs = await rpc.transfers(contract, lo, hi)
+            except Exception as e:
+                if chunk <= 50:
+                    raise RuntimeError(f"node keeps refusing eth_getLogs even for 50 blocks: {e}") from e
+                chunk //= 2
+                continue
+            for lg in logs:
+                row = log_row(lg)
+                if row:
+                    f.write(json.dumps(row) + "\n")
+                    lowest = row[0] if lowest is None else min(lowest, row[0])
+                    if row[1] == cw.ZERO:
+                        minted += int(row[3])
+                    elif row[2] == cw.ZERO:
+                        minted -= int(row[3])
+            f.flush()
+            hi = lo - 1
+            pos_file.write_text(json.dumps({"start": hi + 1, "next": top + 1, "back": hi, "lowest": lowest, "minted": str(minted)}))
+            calls += 1
+            if len(logs) < 2000 and chunk < 50000:
+                chunk *= 2
+            if calls % 20 == 0:
+                print(f"  ... lùi tới block {hi:,} ({time.time() - t0:.0f}s)", flush=True)
+            if lowest is not None and lowest - hi > empty_limit:
+                break
+            if lowest is not None and supply_raw and minted >= supply_raw * 0.99 and lowest - hi > quiet_limit:
+                break  # every token in existence is accounted for
+            if lowest is None and top - hi > empty_limit * 4:
+                raise RuntimeError("no Transfer events found: wrong contract address or the node has no history")
+            await asyncio.sleep(0.05)
+    start = lowest if lowest is not None else hi + 1
+    pos_file.write_text(json.dumps({"start": start, "next": top + 1}))
+    return start
+
+
+def log_row(lg: dict) -> list | None:
+    t = lg.get("topics", [])
+    if len(t) != 3 or lg.get("removed"):
+        return None
+    raw = int(lg["data"], 16) if lg.get("data") not in (None, "0x") else 0  # exact integer
+    return [int(lg["blockNumber"], 16), cw._topic_addr(t[1]), cw._topic_addr(t[2]), str(raw), lg["transactionHash"]]
+
+
 async def contracts_among(rpc: cw.Rpc, addrs: list[str]) -> set[str]:
     out = set()
     for a in addrs:
@@ -266,6 +333,47 @@ async def contracts_among(rpc: cw.Rpc, addrs: list[str]) -> set[str]:
     return out
 
 
+async def scan_token(rpc: cw.Rpc, key: str, tok: dict, cfg: dict, from_block: int | None = None) -> dict:
+    """Scan (or continue scanning) one token and analyse it. Returns watch / pool suggestions and the report."""
+    contract = tok["contract"].lower()
+    cw.OUT_DIR.mkdir(parents=True, exist_ok=True)
+    cache = cw.OUT_DIR / f"scan-{key}.jsonl"
+    pos_file = cache.with_suffix(".pos")
+    head = await rpc.block_number() - cw.CONFIRMATIONS
+    supply_raw = await rpc.eth_call(contract, "0x18160ddd")
+    saved = json.loads(pos_file.read_text()) if pos_file.exists() else {}
+    if from_block is None and "back" not in saved:
+        from_block = saved.get("start")
+    if from_block is None and "back" not in saved:
+        from_block = await find_creation_block(rpc, contract, head)
+    if from_block is None:
+        print(f"{key}: node không cho tra block tạo contract, quét lùi từ block mới nhất", flush=True)
+        from_block = await scan_back(rpc, contract, cache, head, supply_raw)
+    print(f"{key}: quét block {from_block:,} → {head:,} trên {tok['chain']}", flush=True)
+    rows = await scan_logs(rpc, contract, cache, from_block, head)
+    rows.sort(key=lambda r: r[0])  # stable: keeps log order inside a block
+    res = analyze(rows, supply_raw, cfg["exchanges"], cfg["pools"])
+    # which candidates are contracts (vesting, multisig, pools) rather than plain wallets
+    cand = set(res["tree"]) | set(res["clusters"])
+    cand |= {a for a, _ in sorted(res["wallets"].items(), key=lambda kv: -kv[1]["balance_pct"])[: TOP_N * 2]}
+    contracts = await contracts_among(rpc, sorted(cand))
+    watch, pool_like, top = suggest(res, cfg["exchanges"], cfg["pools"], contracts)
+    text = report(key, res, watch, pool_like, top, len(rows), from_block, head)
+    cw._write_atomic(
+        cw.OUT_DIR / f"scan-{key}-report.json",
+        {"ts": int(time.time()), "from_block": from_block, "to_block": head, "roots": res["roots"], "tree": res["tree"],
+         "clusters": res["clusters"], "watch_suggested": watch, "pool_candidates": pool_like,
+         "top": [{"rank": i, "address": a, **w, "tag": tag, "contract": c} for i, a, w, tag, c in top]},
+    )
+    tree_w = [a for a in res["tree"] if a in res["wallets"]]
+    return {
+        "watch": watch, "pools": pool_like, "text": text, "transfers": len(rows),
+        "tree_wallets": len(tree_w),
+        "tree_held_pct": round(sum(res["wallets"][a]["balance_pct"] for a in tree_w), 2),
+        "tree_to_exchange_pct": round(sum(res["wallets"][a]["to_exchange_pct"] for a in tree_w), 2),
+    }
+
+
 async def run(sym: str, from_block: int | None, apply: bool) -> int:
     cfg = cw.load_config()
     key = next((k for k in cfg.get("tokens", {}) if k.startswith(sym.upper())), None)
@@ -273,52 +381,19 @@ async def run(sym: str, from_block: int | None, apply: bool) -> int:
         print(f"Không có token '{sym}' trong {cw.CONFIG.name}", file=sys.stderr)
         return 1
     tok = cfg["tokens"][key]
-    contract = tok["contract"].lower()
-    cw.OUT_DIR.mkdir(parents=True, exist_ok=True)
-    cache = cw.OUT_DIR / f"scan-{key}.jsonl"
     async with aiohttp.ClientSession() as session:
-        rpc = cw.Rpc(session, tok["chain"])
-        head = await rpc.block_number() - cw.CONFIRMATIONS
-        supply_raw = await rpc.eth_call(contract, "0x18160ddd")
-        pos_file = cache.with_suffix(".pos")
-        if from_block is None and pos_file.exists():
-            from_block = json.loads(pos_file.read_text())["start"]
-        if from_block is None:
-            print("Tìm block tạo contract...", flush=True)
-            from_block = await find_creation_block(rpc, contract, head)
-        if from_block is None:
-            ex = cw.EXPLORER.get(tok["chain"], "explorer")
-            print(
-                f"Node này không cho tra block tạo contract. Mở {ex}/address/{contract}, xem dòng 'Contract Creator',\n"
-                f"bấm vào giao dịch tạo, lấy số Block rồi chạy:  ./chain scan {sym} --from-block <số block>",
-                file=sys.stderr,
-            )
-            return 2
-        print(f"{key}: quét block {from_block:,} → {head:,} trên {tok['chain']} (chạy lại sẽ tiếp tục từ chỗ dừng)", flush=True)
-        rows = await scan_logs(rpc, contract, cache, from_block, head)
-        res = analyze(rows, supply_raw, cfg["exchanges"], cfg["pools"])
-        # which candidates are contracts (vesting, multisig, pools) rather than plain wallets
-        cand = set(res["tree"]) | set(res["clusters"])
-        cand |= {a for a, _ in sorted(res["wallets"].items(), key=lambda kv: -kv[1]["balance_pct"])[: TOP_N * 2]}
-        contracts = await contracts_among(rpc, sorted(cand))
-    watch, pool_like, top = suggest(res, cfg["exchanges"], cfg["pools"], contracts)
-    text = report(key, res, watch, pool_like, top, len(rows), from_block, head)
-    print(text)
-    cw._write_atomic(
-        cw.OUT_DIR / f"scan-{key}-report.json",
-        {"ts": int(time.time()), "from_block": from_block, "to_block": head, "roots": res["roots"], "tree": res["tree"],
-         "clusters": res["clusters"], "watch_suggested": watch, "pool_candidates": pool_like,
-         "top": [{"rank": i, "address": a, **w, "tag": tag, "contract": c} for i, a, w, tag, c in top]},
-    )
+        out = await scan_token(cw.Rpc(session, tok["chain"]), key, tok, cfg, from_block)
+    print(out["text"])
+    watch = out["watch"]
     if apply and watch:
         raw = json.loads(cw.CONFIG.read_text())
         have = {a.lower() for a in raw.get("watch", {})}
         new = {a: f"{key.replace('USDT', '')}: {label}" for a, label in watch.items() if a not in have}
         raw.setdefault("watch", {}).update(new)
         cw.CONFIG.write_text(json.dumps(raw, indent=2, ensure_ascii=False) + "\n")
-        print(f"\nĐã thêm {len(new)} ví vào \"watch\" trong {cw.CONFIG.name}. Container chain tự nạp lại trong 30 giây.")
+        print(f"\nĐã thêm {len(new)} ví vào \"watch\" trong {cw.CONFIG.name}.")
     elif watch:
-        print(f"\nChưa ghi gì. Để đưa {len(watch)} ví này vào danh sách canh: ./chain scan {sym} --apply")
+        print("\nContainer chain tự quét và tự canh các ví này mỗi ngày; --apply chỉ cần khi anh muốn ghi cố định vào chain_watch.json.")
     return 0
 
 

@@ -174,6 +174,39 @@ def test_chain_rules():
     assert set(cfg["tokens"]) == {"BTWUSDT", "GRVTUSDT"} and all(a == a.lower() for a in cfg["exchanges"])
 
 
+def test_chain_signal_and_auto_labels():
+    import chainwatch as cw
+
+    HOT, TEAM, DEP, POOL, X = ["0x" + c * 40 for c in ("a", "b", "c", "e", "f")]
+    t, price, S = 2_000_000.0, 0.1, 1_000_000_000
+    st = cw.TokenState("XUSDT", "bsc", "0x" + "9" * 40, cw.Labels(exchanges={HOT: "Binance"}), supply=S)
+    assert st.signal(t, price) == {"block_long": False, "block_short": False, "why": "không có dòng token bất thường"}
+    # automatic scan result is merged in; the owner's file wins; pools are never watched
+    with tempfile.TemporaryDirectory() as d:
+        old, cw.OUT_DIR = cw.OUT_DIR, Path(d)
+        (Path(d) / "auto-XUSDT.json").write_text(json.dumps({"watch": {TEAM: "Nội bộ hop 1", POOL: "x"}, "pools": {POOL: "busy"}}))
+        cw.apply_labels(st, {"exchanges": {HOT: "Binance"}, "watch": {X: "Của anh"}, "pools": {}})
+        cw.OUT_DIR = old
+    assert set(st.labels.watch) == {TEAM, X} and POOL in st.labels.pools
+    # insider sends 0.06% of supply straight to Binance: alert even though it is small in USD terms, longs blocked
+    out = st.on_transfer(t, TEAM, HOT, 600_000, "0x1", 0.001)
+    assert len(out) == 1 and "Nội bộ hop 1" in out[0] and TEAM not in st.labels.deposits
+    sig = st.signal(t + 1, 0.001)
+    assert sig["block_long"] and not sig["block_short"] and "ví nội bộ" in sig["why"]
+    assert st.snapshot(t + 1, 0.001)["flows"]["6h"]["insider_to_market_pct_supply"] == 0.06
+    assert not st.signal(t + 7 * 3600, 0.001)["block_long"]  # expires after 6h
+    # heavy withdrawals from exchanges: shorts blocked
+    st2 = cw.TokenState("XUSDT", "bsc", "0x" + "9" * 40, cw.Labels(exchanges={HOT: "Binance"}), supply=S)
+    st2.on_transfer(t, HOT, X, 4_000_000, "0x2", price)
+    assert st2.signal(t + 1, price) == {"block_long": False, "block_short": True, "why": "rút ròng khỏi sàn 0.400% cung trong 6h"}
+    # big anonymous deposits: longs blocked through net inflow
+    st3 = cw.TokenState("XUSDT", "bsc", "0x" + "9" * 40, cw.Labels(exchanges={HOT: "Binance"}), supply=S)
+    st3.on_transfer(t, DEP, HOT, 2_000_000, "0x3", price)
+    assert st3.signal(t + 1, price)["block_long"]
+    text, ctx = cw.brief_text([st], t + 2)
+    assert "XUSDT" in text and "ví nội bộ" in text and "XUSDT" in ctx
+
+
 def test_chain_scan():
     import chainscan as cs
 
@@ -255,6 +288,27 @@ def test_strategy_rules():
         assert strat.custom_exit("GRVT/USDT:USDT", long_t, now, 1, 0) is None
         put(stale=True, flow_score=-0.9)
         assert strat.custom_exit("GRVT/USDT:USDT", long_t, now, 1, 0) is None  # no data -> stoploss rules
+
+        # on-chain gate
+        (Path(d) / "chain_data").mkdir()
+
+        def chain(age=0, **sig):
+            (Path(d) / "chain_data" / "GRVTUSDT.json").write_text(
+                json.dumps({"ts": int(time.time()) - age, "stale": False, "signal": {"why": "test", **sig}})
+            )
+            return strat._chain_signal("GRVT/USDT:USDT")
+
+        good_long, good_short = put(flow_score=0.5), put(flow_score=-0.5)
+        assert strat._chain_signal("XXX/USDT:USDT") == {}  # no file -> gate does nothing
+        assert not strat._side_allowed(good_long, "long", chain(block_long=True))[0]
+        assert strat._side_allowed(good_short, "short", chain(block_long=True))[0]
+        assert not strat._side_allowed(good_short, "short", chain(block_short=True))[0]
+        assert strat._side_allowed(good_long, "long", chain(age=3600, block_long=True))[0]  # stale chain data ignored
+        put(flow_score=0.5)
+        chain(block_long=True)
+        assert strat.custom_exit("GRVT/USDT:USDT", long_t, now, 1, 0) == "onchain_exit insider_inflow"
+        put(flow_score=0.0)
+        assert strat.custom_exit("GRVT/USDT:USDT", short_t, now, 1, 0) is None
 
 
 if __name__ == "__main__":
