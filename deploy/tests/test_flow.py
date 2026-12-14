@@ -174,6 +174,49 @@ def test_chain_rules():
     assert set(cfg["tokens"]) == {"BTWUSDT", "GRVTUSDT"} and all(a == a.lower() for a in cfg["exchanges"])
 
 
+def test_chain_scan():
+    import chainscan as cs
+
+    A = lambda c: "0x" + c * 40  # noqa: E731
+    ZERO, HOT, POOL = "0x" + "0" * 40, A("a"), A("e")
+    DEPLOYER, TEAM1, TEAM2, MM, DEP, RETAIL, FARM = A("1"), A("2"), A("3"), A("4"), A("5"), A("6"), A("7")
+    S = 1_000_000  # supply (raw units)
+    tx = [
+        [1, ZERO, DEPLOYER, S, "t"],
+        [2, DEPLOYER, TEAM1, 200_000, "t"],  # 20%
+        [3, DEPLOYER, TEAM2, 100_000, "t"],  # 10%
+        [4, TEAM1, MM, 50_000, "t"],  # hop 2
+        [5, DEPLOYER, POOL, 100_000, "t"],  # liquidity
+        [6, MM, DEP, 30_000, "t"],  # market maker deposits...
+        [7, DEP, HOT, 30_000, "t"],  # ...to Binance
+        [8, POOL, RETAIL, 500, "t"],  # small retail buy: not an insider
+        [9, DEPLOYER, FARM, 300, "t"],  # below the tree threshold
+    ]
+    tx += [[10 + i, FARM, A("b")[:-1] + str(i), 100, "t"] for i in range(3)]  # 3 wallets funded by FARM
+    tx = [[b, f, t, str(r), h] for b, f, t, r, h in tx]
+    res = cs.analyze(tx, S, {HOT: "Binance"}, {POOL: "Pancake"})
+    assert res["roots"] == {DEPLOYER: 100.0}
+    assert res["deposits"] == {DEP: "Binance"}
+    assert set(res["tree"]) == {DEPLOYER, TEAM1, TEAM2, MM}  # not POOL, DEP, RETAIL, FARM
+    assert res["tree"][MM] == {"hop": 2, "parent": TEAM1, "got_pct": 5.0}
+    W = res["wallets"]
+    assert W[TEAM1]["balance_pct"] == 15.0 and W[MM]["balance_pct"] == 2.0 and W[MM]["to_exchange_pct"] == 3.0
+    assert W[DEPLOYER]["to_pool_pct"] == 10.0
+    assert abs(sum(w["balance_pct"] for w in W.values()) - 100.0) < 1e-6
+    assert set(res["clusters"]) == {DEPLOYER, FARM} and len(res["clusters"][FARM]) == 3
+    watch, pool_like, rows = cs.suggest(res, {HOT: "Binance"}, {POOL: "Pancake"}, contracts=set())
+    assert {DEPLOYER, TEAM1, TEAM2, MM} <= set(watch) and HOT not in watch and POOL not in watch and DEP not in watch
+    assert RETAIL in watch and watch[RETAIL].startswith("Top")  # 0.05% holder shows up as a top holder
+    assert "Nội bộ hop 2" in watch[MM] and "đã lên sàn 3.00%" in watch[MM]
+    assert rows[0][1] == DEPLOYER
+    text = cs.report("XUSDT", res, watch, pool_like, rows, len(tx), 1, 12)
+    assert "Cây nội bộ: 4 ví" in text and "đã đưa lên sàn 3.00%" in text
+    # a busy contract is offered as a pool, not as a wallet to watch
+    res["wallets"][TEAM2]["n_out"] = 999
+    watch2, pool2, _ = cs.suggest(res, {HOT: "Binance"}, {POOL: "Pancake"}, contracts={TEAM2})
+    assert TEAM2 not in watch2 and TEAM2 in pool2
+
+
 def test_strategy_rules():
     try:
         import FlowStrategy as fsmod

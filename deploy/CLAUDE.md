@@ -36,6 +36,8 @@ which calls the bot's REST API inside the container. Never print or copy values 
 - Labels live in `user_data/chain_watch.json` (`watch` = team/top-holder wallets, `pools`, `exchanges`).
   When the owner gives you wallet addresses to follow, add them there; the container reloads on its own.
 - A deposit to an exchange means tokens are ready to sell, not that they were sold. Say so.
+- `./chain scan BTW` rebuilds holders, the insider tree and wallet clusters from the token's full history
+  (read-only, slow the first time). `--apply` writes the suggested wallets into `watch`: use it when the owner agrees.
 
 ## Actions (change the bot)
 ```

@@ -13,7 +13,8 @@ Thư mục này chứa mọi thứ để chạy bot liên tục bằng Docker:
 | `flow` / `flow.cmd` | Xem dòng tiền live |
 | `user_data/tools/chainwatch.py` | Service canh ví on-chain (container `chain`) |
 | `user_data/chain_watch.json` | Contract của token, ví sàn, ví đội dev cần canh, pool DEX |
-| `chain` / `chain.cmd` | Xem dòng token on-chain |
+| `chain` / `chain.cmd` | Xem dòng token on-chain; `./chain scan` tìm ví đội dev |
+| `user_data/tools/chainscan.py` | Quét lịch sử token, dựng cây ví nội bộ và cụm ví |
 | `user_data/tools/notify.py` | Gửi Telegram và nhận xét của Claude (nếu có API key) |
 | `monitor.Dockerfile` | Image cho `flow` và `chain` (image bot + thư viện `anthropic`) |
 | `bot` / `bot.cmd` | Lệnh để anh hoặc Claude xem trạng thái, vào/thoát lệnh qua REST API |
@@ -94,11 +95,21 @@ Xem bằng lệnh: `./chain`, `./chain BTW`, `./chain GRVT --json` (nạp/rút r
 Cấu hình ở `user_data/chain_watch.json` (sửa xong lưu lại, container tự nạp lại trong 30 giây):
 
 - `tokens`: BTW ở BNB Chain `0x444045B0EE1ee319A660a5E3d604CA0ffA35ACaA`, GRVT ở Ethereum `0xad29f2723fcdbcf665f210f25e06f97477e417cf`. **Anh đối chiếu lại hai địa chỉ này** với trang chính thức của dự án hoặc CoinGecko trước khi tin cảnh báo.
-- `watch`: **đang trống, cần anh điền**. Mở trang Holders của token trên [BscScan](https://bscscan.com/token/0x444045B0EE1ee319A660a5E3d604CA0ffA35ACaA#balances) và [Etherscan](https://etherscan.io/token/0xad29f2723fcdbcf665f210f25e06f97477e417cf#balances), chép 10 đến 20 ví lớn nhất không phải sàn, không phải pool, không phải contract khoá token, theo mẫu `"0x...": "Top 3"`. Hoặc dán danh sách cho Claude để Claude phân loại rồi điền giúp.
+- `watch`: **đang trống**. Cách nhanh nhất là `./chain scan` ở dưới. Cách tay: mở trang Holders của token trên [BscScan](https://bscscan.com/token/0x444045B0EE1ee319A660a5E3d604CA0ffA35ACaA#balances) và [Etherscan](https://etherscan.io/token/0xad29f2723fcdbcf665f210f25e06f97477e417cf#balances), chép 10 đến 20 ví lớn nhất không phải sàn, không phải pool, không phải contract khoá token, theo mẫu `"0x...": "Top 3"`. Hoặc dán danh sách cho Claude để Claude phân loại rồi điền giúp.
 - `pools`: địa chỉ pool DEX của token (PancakeSwap, Uniswap), nếu có.
 - `exchanges`: ví nóng của Binance, OKX, Bybit, Gate, MEXC, Bitget. Danh sách này chưa đầy đủ; thấy ví nào có nhãn sàn trên explorer thì thêm vào.
 
-Giới hạn cần biết: không tự biết ví nào là của đội dev (phải có nhãn ở `watch`); token nằm trong contract vesting/multisig chỉ thấy khi nó được chuyển ra; nạp lên sàn chưa chắc là bán ngay; node RPC công khai có thể chậm hoặc giới hạn, khi đó đặt node riêng ở `CHAIN_RPC_BSC` / `CHAIN_RPC_ETH`. Khi chạy lần đầu nó đọc lại khoảng 20.000 block gần nhất để học ví nạp.
+### Tự tìm ví đội dev: `./chain scan`
+
+```bash
+./chain scan BTW            # quét toàn bộ lịch sử chuyển token, in báo cáo (chưa ghi gì)
+./chain scan BTW --apply    # ghi các ví đề xuất vào "watch" để container chain canh
+./chain scan GRVT --apply
+```
+
+Lệnh này đọc mọi lệnh chuyển từ lúc token được tạo và dựng lại: top ví đang giữ (đã bỏ sàn, ví nạp, pool), **cây nội bộ** (ví nhận token từ ví nhận mint, trực tiếp hoặc qua tối đa 3 lần chuyển lớn từ 0,1% cung), **cụm ví cùng nguồn** (từ 3 ví nhận phần lớn token từ cùng một ví), và mỗi ví đã đưa bao nhiêu lên sàn hay vào DEX. Lần đầu có thể mất từ vài phút tới cả giờ trên node công khai; dừng giữa chừng thì chạy lại sẽ tiếp tục. Nếu node không cho tra block tạo contract, lệnh sẽ chỉ cách lấy số block từ explorer để chạy với `--from-block`. Anh nên đọc báo cáo trước khi `--apply`: contract có rất nhiều lệnh chuyển ra được liệt kê riêng là "có vẻ là pool", cần anh xác nhận rồi thêm vào `pools`.
+
+Giới hạn cần biết: `./chain scan` suy ra ví nội bộ từ đường đi của token chứ không biết danh tính, nên có thể lẫn ví quỹ đầu tư hay ví airdrop; token nằm trong contract vesting/multisig chỉ thấy khi nó được chuyển ra; nạp lên sàn chưa chắc là bán ngay; node RPC công khai có thể chậm hoặc giới hạn, khi đó đặt node riêng ở `CHAIN_RPC_BSC` / `CHAIN_RPC_ETH`. Khi chạy lần đầu nó đọc lại khoảng 20.000 block gần nhất để học ví nạp.
 
 ## Nhận xét của Claude trên cảnh báo (tuỳ chọn, cần API key)
 

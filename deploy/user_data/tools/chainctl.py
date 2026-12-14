@@ -4,6 +4,8 @@ Show what the chain container sees on-chain. Used by ./chain (and by Claude).
     ./chain              net exchange flow of every watched token + recent notable transfers
     ./chain BTW          one token
     ./chain BTW --json   raw snapshot
+    ./chain scan BTW [--from-block N] [--apply]
+                         read the token's whole history, find the insider wallets (see chainscan.py)
 """
 
 import json
@@ -40,6 +42,10 @@ def summary(s: dict) -> str:
 
 
 def main(argv):
+    if argv and argv[0] == "scan":
+        import chainscan
+
+        return chainscan.main(argv[1:])
     names = [a.upper() for a in argv if not a.startswith("--")]
     files = [f for f in sorted(DIR.glob("*USDT.json")) if not f.name.startswith("deposits-")]
     if names:
