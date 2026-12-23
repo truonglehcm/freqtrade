@@ -65,6 +65,9 @@ which calls the bot's REST API inside the container. Never print or copy values 
   the owner approved that exact action (pair, size, trade id) in this conversation. Never on your own idea.
 - Never change `DRY_RUN`, API keys, stake or max open trades in `.env` without the owner asking.
 - Bot trades Binance USDT-M futures (isolated, leverage from LEVERAGE, max 3x). Pairs use the XXX/USDT:USDT format.
+- Default strategy OverboughtShortStrategy: short only; RSI(14) > 75 and close above the upper Bollinger band
+  while BTC 1h is below its 168h EMA; TP 3% / SL 8% price, max 48h; obeys news pauses for shorts. Thin edge
+  in backtests (see README); say so when the owner asks how good it is.
 - Keep stake_amount at or below the configured STAKE_AMOUNT unless the owner says otherwise.
 
 ## Bot on a VPS

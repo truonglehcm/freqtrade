@@ -51,7 +51,7 @@ services:
       --userdir /freqtrade/user_data
       --logfile /freqtrade/user_data/logs/freqtrade.log
       --config /freqtrade/user_data/config.json
-      --strategy ${STRATEGY:-FlowStrategy}
+      --strategy ${STRATEGY:-OverboughtShortStrategy}
 
   # Live order-flow monitor (Binance public data, no API key): CVD, whales, liquidations, OI,
   # funding, long/short ratios, order book. Writes user_data/flow_data/ for FlowStrategy and ./flow,

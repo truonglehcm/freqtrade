@@ -10,7 +10,6 @@
     "tradable_balance_ratio": 0.99,
     "fiat_display_currency": "USD",
     "cancel_open_orders_on_exit": false,
-    "stoploss": -0.08,
     "unfilledtimeout": {
         "entry": 10,
         "exit": 10,
@@ -49,8 +48,25 @@
         "ccxt_config": {},
         "ccxt_async_config": {},
         "pair_whitelist": [
-            "BTC/USDT:USDT",
-            "ETH/USDT:USDT"
+            "ETH/USDT:USDT",
+            "SOL/USDT:USDT",
+            "XRP/USDT:USDT",
+            "DOGE/USDT:USDT",
+            "BNB/USDT:USDT",
+            "ADA/USDT:USDT",
+            "LINK/USDT:USDT",
+            "AVAX/USDT:USDT",
+            "DOT/USDT:USDT",
+            "LTC/USDT:USDT",
+            "TRX/USDT:USDT",
+            "SUI/USDT:USDT",
+            "ARB/USDT:USDT",
+            "OP/USDT:USDT",
+            "NEAR/USDT:USDT",
+            "APT/USDT:USDT",
+            "ATOM/USDT:USDT",
+            "UNI/USDT:USDT",
+            "FIL/USDT:USDT"
         ],
         "pair_blacklist": []
     },

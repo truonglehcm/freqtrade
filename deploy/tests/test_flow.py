@@ -405,6 +405,41 @@ def test_news_rules():
         assert st.blocks[-1]["sym"] == "*" and st.blocks[-1]["side"] == "long"
 
 
+def test_overbought_short_strategy():
+    try:
+        import numpy as np
+        import pandas as pd
+        import OverboughtShortStrategy as om
+    except ImportError as e:  # needs freqtrade (run inside the container)
+        print("skip strategy test:", e)
+        return
+    n = 400
+    dates = pd.date_range("2026-01-01", periods=n, freq="5min", tz="UTC")
+    close = np.full(n, 100.0)
+    close[-6:] = [101, 103, 106, 110, 115, 121]  # a spike at the end
+    df = pd.DataFrame({"date": dates, "open": close, "high": close * 1.001, "low": close * 0.999,
+                       "close": close, "volume": 1.0})
+    hours = pd.date_range("2025-12-15", periods=600, freq="1h", tz="UTC")
+
+    def btc(trend):
+        c = np.linspace(100, 100 + 50 * trend, len(hours))
+        return pd.DataFrame({"date": hours, "open": c, "high": c, "low": c, "close": c, "volume": 1.0})
+
+    s = om.OverboughtShortStrategy.__new__(om.OverboughtShortStrategy)
+    s.config = {}
+    for trend, want in ((-1, 1), (1, 0)):
+        s.dp = SimpleNamespace(get_pair_dataframe=lambda *a, t=trend: btc(t))
+        d = s.populate_indicators(df.copy(), {"pair": "SOL/USDT:USDT"})
+        d["enter_short"] = 0
+        d = s.populate_entry_trend(d, {"pair": "SOL/USDT:USDT"})
+        assert d["enter_short"].iloc[-1] == want, (trend, d.tail(3).to_dict())
+        assert d["enter_long"].sum() == 0
+    assert abs(s.minimal_roi["0"] - 0.06) < 1e-9 and abs(s.stoploss + 0.16) < 1e-9  # 3% / 8% price at 2x
+    t = SimpleNamespace(open_date_utc=dates[0].to_pydatetime())
+    assert s.custom_exit("SOL/USDT:USDT", t, (dates[0] + pd.Timedelta(hours=49)).to_pydatetime(), 1, 0)
+    assert s.custom_exit("SOL/USDT:USDT", t, (dates[0] + pd.Timedelta(hours=47)).to_pydatetime(), 1, 0) is None
+
+
 if __name__ == "__main__":
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     for t in tests:

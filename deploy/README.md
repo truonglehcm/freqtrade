@@ -25,18 +25,37 @@ Thư mục này chứa mọi thứ để chạy bot liên tục bằng Docker:
 
 ## Mặc định về rủi ro
 
-- **Binance USDT-M Futures**, margin **isolated**, vào cả **long và short**.
-- 2 cặp tạm: `BTC/USDT:USDT` và `ETH/USDT:USDT`. Đổi cặp ở `user_data/config.json` → `pair_whitelist`. Với coin nhỏ, nhớ hạ các ngưỡng USD của `flow` trong `.env` (xem ghi chú ở đó).
+- **Binance USDT-M Futures**, margin **isolated**.
+- **Strategy mặc định: `OverboughtShortStrategy`** (mục dưới). Strategy này chỉ vào lệnh short.
+- 19 cặp altcoin: ETH, SOL, XRP, DOGE, BNB, ADA, LINK, AVAX, DOT, LTC, TRX, SUI, ARB, OP, NEAR, APT, ATOM, UNI, FIL. Đổi ở `user_data/config.json` → `pair_whitelist`, rồi `docker compose restart`. BTC không có trong danh sách vì Binance đòi lệnh tối thiểu 50 USDT, lớn hơn vị thế 40 USDT.
 - `STAKE_AMOUNT=20` USDT ký quỹ mỗi lệnh, `LEVERAGE=2` → vị thế 40 USDT mỗi lệnh. Strategy chặn đòn bẩy tối đa 3x.
 - `MAX_OPEN_TRADES=2` → tối đa 40 USDT ký quỹ, 80 USDT vị thế.
-- Stoploss -8% tính trên tiền ký quỹ: với 2x, giá đi ngược khoảng 4% là cắt lỗ. Lệnh stoploss đặt luôn trên sàn (`stoploss_on_exchange`), nên vẫn có hiệu lực nếu bot bị tắt. Mức này còn rất xa điểm thanh lý ở 2x.
-- Futures có phí funding mỗi 8 giờ; bot tự tính vào lãi/lỗ.
-- Protections: nghỉ 30 phút sau mỗi lệnh trên cùng cặp; 3 lần dính stoploss trong 6h → dừng toàn bộ 6h; drawdown > 10% trong 48h → dừng 12h; cặp lỗ 2 lệnh liên tiếp → khoá cặp đó 12h.
-- Đổi cặp: sửa `pair_whitelist` trong `user_data/config.json` (định dạng `XXX/USDT:USDT`), rồi `docker compose restart`.
+- Mỗi strategy tự đặt stoploss, và lệnh stoploss nằm luôn trên sàn (`stoploss_on_exchange`), nên vẫn có hiệu lực khi bot tắt.
+  - `OverboughtShortStrategy`: cắt lỗ khi giá đi ngược 8% (−16% ký quỹ ở 2x), chốt lời khi giá giảm 3%.
+  - `FlowStrategy` và `SafeSampleStrategy`: −8% ký quỹ.
+- Futures có phí funding; bot tự tính vào lãi/lỗ.
+
+## Strategy mặc định: short altcoin vọt quá mua khi BTC đang giảm
+
+`OverboughtShortStrategy` vào short khi đủ cả 4 điều kiện:
+- cây nến 5 phút có RSI(14) > 75;
+- giá đóng cửa vượt dải Bollinger trên;
+- BTC (nến 1 giờ) đang nằm dưới EMA 7 ngày;
+- container `news` không đang tạm dừng lệnh short (quanh giờ CPI/FOMC, hoặc ngay sau tin tốt mạnh).
+
+Bot thoát lệnh khi giá giảm 3% (chốt lời), khi giá tăng 8% (cắt lỗ), hoặc sau 48 giờ. Các mức này chỉnh ở `OBS_*` trong `.env`.
+
+Kết quả kiểm trên dữ liệu thật của Binance (01/2025 → 11/2026, đã tính phí 0,05%, trượt giá 0,02% và funding):
+- 7 coin dùng lúc chọn chiến lược: thắng 62%;
+- 12 coin chưa dùng tới lúc chọn: thắng 68%;
+- có lãi ở cả nửa đầu lẫn nửa sau giai đoạn;
+- nhưng lãi trung bình rất mỏng, chỉ +0,04% đến +0,47% ký quỹ mỗi lệnh, và vốn từng sụt 18–54%.
+
+Nếu bỏ điều kiện BTC đang giảm, chiến lược này làm cháy tài khoản trên 12 coin mới. Như vậy lợi thế của nó phụ thuộc vào việc thị trường đang giảm, và có thể biến mất khi thị trường đổi chiều. Cần chạy thử (dry-run) vài tuần trước khi dùng tiền thật. Báo cáo đầy đủ ở thư mục `winrate-study` của project.
 
 ## Hai cách bot vào lệnh
 
-1. **Tự động 24/7 theo dòng tiền**: `FlowStrategy` đọc dòng tiền live (xem mục dưới) mỗi 5 giây, tự vào và thoát lệnh.
+1. **Tự động 24/7**: strategy chọn ở `STRATEGY` trong `.env` tự vào và thoát lệnh. Mặc định là `OverboughtShortStrategy`. Muốn bot giao dịch theo dòng tiền live (xem mục dưới) thì đặt `STRATEGY=FlowStrategy`.
 2. **Anh + Claude**: anh hỏi Claude (Claude Desktop trên máy anh) phân tích, Claude xem trạng thái bot,
    nến và chỉ báo qua lệnh `./bot`, rồi vào hoặc thoát lệnh khi anh đồng ý. Khi chạy tiền thật,
    lệnh vào/thoát luôn cần anh xác nhận.
