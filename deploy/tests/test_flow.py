@@ -19,6 +19,9 @@ UD = Path(os.environ.get("FLOW_USER_DATA", HERE.parent / "user_data"))
 sys.path.insert(0, str(UD / "tools"))
 sys.path.insert(0, str(UD / "strategies"))
 
+# The tests use small-cap thresholds; the shipped defaults (BTC/ETH) are larger.
+for _k, _v in {"FLOW_WHALE_USD": "5000", "FLOW_ALERT_LIQ_USD": "20000", "FLOW_ALERT_WHALE_USD": "25000"}.items():
+    os.environ.setdefault(_k, _v)
 import flowwatch as fw  # noqa: E402
 
 
@@ -123,8 +126,8 @@ def test_risk_rule():
 
 
 def test_pair_to_symbol():
-    assert fw.pair_to_symbol("BTW/USDT:USDT") == "BTWUSDT"
-    assert fw.pair_to_symbol("GRVT/USDT:USDT") == "GRVTUSDT"
+    assert fw.pair_to_symbol("BTC/USDT:USDT") == "BTCUSDT"
+    assert fw.pair_to_symbol("ETH/USDT:USDT") == "ETHUSDT"
 
 
 def test_chain_rules():
@@ -171,7 +174,7 @@ def test_chain_rules():
     assert cw.parse_log(lg, 18) == (16, HOT, TEAM, 5.0, "0xabc")
     assert cw.parse_log({**lg, "topics": lg["topics"][:2]}, 18) is None
     cfg = cw.load_config(UD / "chain_watch.json")
-    assert set(cfg["tokens"]) == {"BTWUSDT", "GRVTUSDT"} and all(a == a.lower() for a in cfg["exchanges"])
+    assert cfg["tokens"] == {} and all(a == a.lower() for a in cfg["exchanges"])
 
 
 def test_chain_signal_and_auto_labels():
@@ -265,8 +268,8 @@ def test_strategy_rules():
             snap = {"ts": int(time.time()), "stale": False, "spread_pct": 0.05, "flow_score": 0.0,
                     "regime": "NEUTRAL", "funding_rate": 0.0001}
             snap.update(kw)
-            (Path(d) / "flow_data" / "GRVTUSDT.json").write_text(json.dumps(snap))
-            return strat._flow("GRVT/USDT:USDT")
+            (Path(d) / "flow_data" / "ETHUSDT.json").write_text(json.dumps(snap))
+            return strat._flow("ETH/USDT:USDT")
 
         assert strat._side_allowed(put(flow_score=0.5), "long")[0]
         assert not strat._side_allowed(put(flow_score=0.5, regime="DISTRIBUTION"), "long")[0]
@@ -281,22 +284,22 @@ def test_strategy_rules():
         long_t, short_t = SimpleNamespace(is_short=False), SimpleNamespace(is_short=True)
         now = None
         put(flow_score=-0.5)
-        assert strat.custom_exit("GRVT/USDT:USDT", long_t, now, 1, 0)
-        assert strat.custom_exit("GRVT/USDT:USDT", short_t, now, 1, 0) is None
+        assert strat.custom_exit("ETH/USDT:USDT", long_t, now, 1, 0)
+        assert strat.custom_exit("ETH/USDT:USDT", short_t, now, 1, 0) is None
         put(flow_score=0.1, regime="SHORT_SQUEEZE")
-        assert strat.custom_exit("GRVT/USDT:USDT", short_t, now, 1, 0)
-        assert strat.custom_exit("GRVT/USDT:USDT", long_t, now, 1, 0) is None
+        assert strat.custom_exit("ETH/USDT:USDT", short_t, now, 1, 0)
+        assert strat.custom_exit("ETH/USDT:USDT", long_t, now, 1, 0) is None
         put(stale=True, flow_score=-0.9)
-        assert strat.custom_exit("GRVT/USDT:USDT", long_t, now, 1, 0) is None  # no data -> stoploss rules
+        assert strat.custom_exit("ETH/USDT:USDT", long_t, now, 1, 0) is None  # no data -> stoploss rules
 
         # on-chain gate
         (Path(d) / "chain_data").mkdir()
 
         def chain(age=0, **sig):
-            (Path(d) / "chain_data" / "GRVTUSDT.json").write_text(
+            (Path(d) / "chain_data" / "ETHUSDT.json").write_text(
                 json.dumps({"ts": int(time.time()) - age, "stale": False, "signal": {"why": "test", **sig}})
             )
-            return strat._chain_signal("GRVT/USDT:USDT")
+            return strat._chain_signal("ETH/USDT:USDT")
 
         good_long, good_short = put(flow_score=0.5), put(flow_score=-0.5)
         assert strat._chain_signal("XXX/USDT:USDT") == {}  # no file -> gate does nothing
@@ -306,9 +309,9 @@ def test_strategy_rules():
         assert strat._side_allowed(good_long, "long", chain(age=3600, block_long=True))[0]  # stale chain data ignored
         put(flow_score=0.5)
         chain(block_long=True)
-        assert strat.custom_exit("GRVT/USDT:USDT", long_t, now, 1, 0) == "onchain_exit insider_inflow"
+        assert strat.custom_exit("ETH/USDT:USDT", long_t, now, 1, 0) == "onchain_exit insider_inflow"
         put(flow_score=0.0)
-        assert strat.custom_exit("GRVT/USDT:USDT", short_t, now, 1, 0) is None
+        assert strat.custom_exit("ETH/USDT:USDT", short_t, now, 1, 0) is None
 
 
 if __name__ == "__main__":

@@ -26,7 +26,7 @@ Thư mục này chứa mọi thứ để chạy bot liên tục bằng Docker:
 ## Mặc định về rủi ro
 
 - **Binance USDT-M Futures**, margin **isolated**, vào cả **long và short**.
-- Chỉ 2 cặp: `BTW/USDT:USDT` và `GRVT/USDT:USDT` (cả hai đều là coin mới niêm yết, biến động rất mạnh).
+- 2 cặp tạm: `BTC/USDT:USDT` và `ETH/USDT:USDT`. Đổi cặp ở `user_data/config.json` → `pair_whitelist`. Với coin nhỏ, nhớ hạ các ngưỡng USD của `flow` trong `.env` (xem ghi chú ở đó).
 - `STAKE_AMOUNT=20` USDT ký quỹ mỗi lệnh, `LEVERAGE=2` → vị thế 40 USDT mỗi lệnh. Strategy chặn đòn bẩy tối đa 3x.
 - `MAX_OPEN_TRADES=2` → tối đa 40 USDT ký quỹ, 80 USDT vị thế.
 - Stoploss -8% tính trên tiền ký quỹ: với 2x, giá đi ngược khoảng 4% là cắt lỗ. Lệnh stoploss đặt luôn trên sàn (`stoploss_on_exchange`), nên vẫn có hiệu lực nếu bot bị tắt. Mức này còn rất xa điểm thanh lý ở 2x.
@@ -62,7 +62,7 @@ Từ đó tính **flow score** (−1 đến +1) và **trạng thái**:
 
 - **Bot dùng nó**: chỉ long khi score ≥ `FLOW_ENTRY_SCORE` và không ở `DISTRIBUTION`/`LONG_FLUSH`/`DUMP_NEW_SHORTS`; chỉ short khi score ≤ −`FLOW_ENTRY_SCORE` và không ở `SHORT_SQUEEZE`/`PUMP_NEW_LONGS`/`ACCUMULATION`; không vào khi funding quá lệch, spread quá rộng hoặc dữ liệu cũ hơn 20 giây. Đang có lệnh mà dòng tiền đảo chiều thì thoát ngay (`flow_exit`), không chờ hết nến.
 - **Telegram báo** khi OI đổi mạnh, thanh lý lớn, lệnh cá voi lớn, funding cực đoan, giá chạy mạnh trong 5 phút, hoặc trạng thái đổi. Ngưỡng chỉnh trong `.env` (`FLOW_ALERT_*`).
-- **Xem bằng lệnh**: `./flow`, `./flow GRVT`, `./flow BTW --history 60`. Claude dùng các lệnh này để phân tích khi anh hỏi.
+- **Xem bằng lệnh**: `./flow`, `./flow ETH`, `./flow BTC --history 60`. Claude dùng các lệnh này để phân tích khi anh hỏi.
 - **Lịch sử** lưu mỗi phút ở `user_data/flow_data/history/`, sau này dùng làm dữ liệu cho FreqAI.
 
 Giới hạn: đây là dòng tiền trên sàn (order flow); ví on-chain do container `chain` canh riêng (mục dưới). Các ngưỡng mặc định là ước lượng cho coin vốn hoá nhỏ; nên xem `./flow` vài ngày rồi chỉnh. Không backtest được vì chưa có lịch sử dòng tiền (bot chỉ vào lệnh khi chạy dry-run/live).
@@ -79,7 +79,7 @@ Container `flow` kiểm luật này mỗi 5 phút và **chỉ gửi Telegram, kh
 - **Bước 1, "RỦI RO SẬP"**: giá đã tăng ≥ 20% trong 72 giờ, premium của hợp đồng (trung bình 4 giờ) dưới −2%, và giá trị OI giảm ≥ 10% trong 12 giờ.
 - **Bước 2, "XÁC NHẬN"**: trong 12 giờ sau đó giá rơi ≥ 8% từ đỉnh và CVD 15 phút âm.
 
-Vì sao chỉ cảnh báo: trên dữ liệu 717 coin (tháng 4 đến 11/2026), 44% lần có tín hiệu bước 1 thì giá giảm từ 25% trong 24 giờ (bình thường 8,4%), nhưng mô phỏng short chỉ có 48 lệnh, thắng 60%, lãi trung bình +3,6% ± 2,7% mỗi lệnh sau phí funding. Số mẫu nhỏ, chưa đủ để giao tiền cho nó. Ngưỡng chỉnh ở `.env` (`RISK_*`), tắt bằng `RISK_ALERT=false`. `./flow GRVT --json` có mục `risk` cho biết ba con số hiện tại.
+Vì sao chỉ cảnh báo: trên dữ liệu 717 coin (tháng 4 đến 11/2026), 44% lần có tín hiệu bước 1 thì giá giảm từ 25% trong 24 giờ (bình thường 8,4%), nhưng mô phỏng short chỉ có 48 lệnh, thắng 60%, lãi trung bình +3,6% ± 2,7% mỗi lệnh sau phí funding. Số mẫu nhỏ, chưa đủ để giao tiền cho nó. Ngưỡng chỉnh ở `.env` (`RISK_*`), tắt bằng `RISK_ALERT=false`. `./flow ETH --json` có mục `risk` cho biết ba con số hiện tại.
 
 ## Canh ví on-chain (container `chain`)
 
@@ -90,12 +90,12 @@ Vì sao chỉ cảnh báo: trên dữ liệu 717 coin (tháng 4 đến 11/2026),
 - token được bán vào pool DEX trong danh sách `pools`, rút khỏi sàn, mint mới, hoặc có lệnh chuyển rất lớn giữa các ví lạ;
 - tổng **nạp ròng lên sàn trong 1 giờ** vượt `CHAIN_ALERT_NETFLOW_USD`.
 
-Xem bằng lệnh: `./chain`, `./chain BTW`, `./chain GRVT --json` (nạp/rút ròng 1h, 6h, 24h và các lệnh chuyển đáng chú ý gần đây).
+Xem bằng lệnh: `./chain`, `./chain XYZ`, `./chain XYZ --json` (nạp/rút ròng 1h, 6h, 24h và các lệnh chuyển đáng chú ý gần đây).
 
 Cấu hình ở `user_data/chain_watch.json` (sửa xong lưu lại, container tự nạp lại trong 30 giây):
 
-- `tokens`: BTW ở BNB Chain `0x444045B0EE1ee319A660a5E3d604CA0ffA35ACaA`, GRVT ở Ethereum `0xad29f2723fcdbcf665f210f25e06f97477e417cf`. **Anh đối chiếu lại hai địa chỉ này** với trang chính thức của dự án hoặc CoinGecko trước khi tin cảnh báo.
-- `watch`: để trống cũng được, container tự tìm (mục dưới). Muốn thêm tay: mở trang Holders của token trên [BscScan](https://bscscan.com/token/0x444045B0EE1ee319A660a5E3d604CA0ffA35ACaA#balances) và [Etherscan](https://etherscan.io/token/0xad29f2723fcdbcf665f210f25e06f97477e417cf#balances), chép 10 đến 20 ví lớn nhất không phải sàn, không phải pool, không phải contract khoá token, theo mẫu `"0x...": "Top 3"`. Hoặc dán danh sách cho Claude để Claude phân loại rồi điền giúp.
+- `tokens`: token ERC-20/BEP-20 đứng sau các cặp đang trade, ví dụ `"XYZUSDT": {"chain": "bsc", "contract": "0x..."}`. Hiện để trống vì BTC và ETH là coin gốc, không phải token, nên không có ví dev để canh. Khi để trống, container `chain` chỉ chờ, và bot bỏ qua phần on-chain. Thêm token xong lưu file, container tự khởi động lại. Nhớ đối chiếu địa chỉ contract với trang chính thức hoặc CoinGecko.
+- `watch`: để trống cũng được, container tự tìm (mục dưới). Muốn thêm tay: mở trang Holders của token trên BscScan hoặc Etherscan, chép 10 đến 20 ví lớn nhất không phải sàn, không phải pool, không phải contract khoá token, theo mẫu `"0x...": "Top 3"`. Hoặc dán danh sách cho Claude để Claude phân loại rồi điền giúp.
 - `pools`: địa chỉ pool DEX của token (PancakeSwap, Uniswap), nếu có.
 - `exchanges`: ví nóng của Binance, OKX, Bybit, Gate, MEXC, Bitget. Danh sách này chưa đầy đủ; thấy ví nào có nhãn sàn trên explorer thì thêm vào.
 
@@ -109,7 +109,7 @@ Anh không phải điền ví nào. Sau `docker compose up -d`, container `chain
 4. **Nối vào bot** (FlowStrategy): khi ví nội bộ đưa từ `CHAIN_INSIDER_PCT` % cung ra sàn/DEX trong 6 giờ, hoặc nạp ròng lên sàn 1 giờ vượt ngưỡng, bot **không mở long và đóng long đang mở**. Khi rút ròng khỏi sàn vượt `CHAIN_OUTFLOW_PCT` % cung trong 6 giờ, bot không mở short. Tắt bằng `CHAIN_GATE=false`.
 5. **Bản tin mỗi ngày** lúc 08:00 giờ Việt Nam: giá, dòng tiền, on-chain 24 giờ, trạng thái luật premium + OI, kèm nhận xét của Claude nếu có key.
 
-Muốn xem báo cáo quét đầy đủ: `./chain scan BTW`. Ví anh tự thêm vào `chain_watch.json` được cộng thêm và có ưu tiên hơn kết quả tự động.
+Muốn xem báo cáo quét đầy đủ: `./chain scan XYZ`. Ví anh tự thêm vào `chain_watch.json` được cộng thêm và có ưu tiên hơn kết quả tự động.
 
 Giới hạn cần biết: `./chain scan` suy ra ví nội bộ từ đường đi của token chứ không biết danh tính, nên có thể lẫn ví quỹ đầu tư hay ví airdrop; token nằm trong contract vesting/multisig chỉ thấy khi nó được chuyển ra; nạp lên sàn chưa chắc là bán ngay; node RPC công khai có thể chậm hoặc giới hạn, khi đó đặt node riêng ở `CHAIN_RPC_BSC` / `CHAIN_RPC_ETH`. Khi chạy lần đầu nó đọc lại khoảng 20.000 block gần nhất để học ví nạp.
 
@@ -211,7 +211,7 @@ Muốn gọi API trực tiếp qua HTTPS (ví dụ xem FreqUI trên điện tho�
 3. `docker compose up -d`. Caddy tự lấy chứng chỉ HTTPS; IP không nằm trong danh sách nhận lỗi 403.
 
 ### Lệnh Telegram hay dùng
-`/status` lệnh đang mở · `/profit` tổng lãi/lỗ · `/daily` theo ngày · `/balance` số dư · `/performance` theo cặp · `/stopentry` dừng vào lệnh mới · `/stop` dừng bot · `/start` chạy lại · `/forcelong GRVT/USDT:USDT` · `/forceshort GRVT/USDT:USDT` vào lệnh · `/forceexit <id|all>` đóng lệnh · `/help`.
+`/status` lệnh đang mở · `/profit` tổng lãi/lỗ · `/daily` theo ngày · `/balance` số dư · `/performance` theo cặp · `/stopentry` dừng vào lệnh mới · `/stop` dừng bot · `/start` chạy lại · `/forcelong ETH/USDT:USDT` · `/forceshort ETH/USDT:USDT` vào lệnh · `/forceexit <id|all>` đóng lệnh · `/help`.
 
 ## 3. Chuyển sang giao dịch thật
 
@@ -236,7 +236,7 @@ cp user_data/tradesv3*.sqlite ~/   # sao lưu lịch sử lệnh
 ### Backtest trước khi đổi strategy
 ```bash
 docker compose run --rm freqtrade download-data --config /freqtrade/user_data/config.json \
-  --pairs BTW/USDT:USDT GRVT/USDT:USDT --timeframes 5m --trading-mode futures --timerange 20260801-
+  --pairs BTC/USDT:USDT ETH/USDT:USDT --timeframes 5m --trading-mode futures --timerange 20260801-
 docker compose run --rm freqtrade backtesting --config /freqtrade/user_data/config.json \
   --strategy SafeSampleStrategy --timerange 20260801-   # FlowStrategy chưa backtest được
 ```

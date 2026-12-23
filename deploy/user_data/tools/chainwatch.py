@@ -468,6 +468,12 @@ async def token_loop(session, claude: Commentator, rpc: Rpc, st: TokenState, lea
         await asyncio.sleep(POLL_S)
 
 
+async def wait_for_config_change(every_s: float = 30) -> None:
+    mtime = CONFIG.stat().st_mtime
+    while CONFIG.stat().st_mtime == mtime:
+        await asyncio.sleep(every_s)
+
+
 async def reload_loop(states: list[TokenState]) -> None:
     """Pick up edits to chain_watch.json (new labels) without a restart."""
     mtime = CONFIG.stat().st_mtime
@@ -582,7 +588,11 @@ async def main() -> None:
             if SCAN_ON:
                 jobs.append(scan_loop(session, rpcs[chain], st, t))
         if not jobs:
-            raise SystemExit(f"No tokens with a contract address in {CONFIG}")
+            # Nothing to watch (e.g. BTC/ETH are native coins). Stay up, quietly, and restart once the
+            # config changes so new tokens are picked up; the gate in FlowStrategy then does nothing.
+            log.info("no tokens with a contract address in %s; waiting for it to change", CONFIG.name)
+            await wait_for_config_change()
+            raise SystemExit("chain_watch.json changed, restarting")
         await asyncio.gather(reload_loop(states), brief_loop(session, claude, states), *jobs)
 
 

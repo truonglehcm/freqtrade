@@ -56,11 +56,11 @@ def _env_float(name: str, default: float) -> float:
         return default
 
 
-WHALE_USD = _env_float("FLOW_WHALE_USD", 5000)
+WHALE_USD = _env_float("FLOW_WHALE_USD", 100000)
 BOOK_PCT = _env_float("FLOW_BOOK_PCT", 2.0)
 ALERT_OI_PCT = _env_float("FLOW_ALERT_OI_PCT", 5.0)  # OI change over 15m, %
-ALERT_LIQ_USD = _env_float("FLOW_ALERT_LIQ_USD", 20000)  # liquidations in 1m
-ALERT_WHALE_USD = _env_float("FLOW_ALERT_WHALE_USD", 25000)  # one trade
+ALERT_LIQ_USD = _env_float("FLOW_ALERT_LIQ_USD", 500000)  # liquidations in 1m
+ALERT_WHALE_USD = _env_float("FLOW_ALERT_WHALE_USD", 1000000)  # one trade
 ALERT_FUNDING = _env_float("FLOW_ALERT_FUNDING", 0.001)  # 0.1% per funding period
 ALERT_PRICE_PCT = _env_float("FLOW_ALERT_PRICE_PCT", 5.0)  # price move in 5m, %
 ALERT_COOLDOWN_S = _env_float("FLOW_ALERT_COOLDOWN_MIN", 15) * 60
@@ -77,7 +77,7 @@ WINDOWS = {"1m": 60, "5m": 300, "15m": 900, "1h": 3600}
 
 
 def pair_to_symbol(pair: str) -> str:
-    """'BTW/USDT:USDT' -> 'BTWUSDT'"""
+    """'BTC/USDT:USDT' -> 'BTCUSDT'"""
     base, rest = pair.split("/", 1)
     quote = rest.split(":", 1)[0]
     return f"{base}{quote}".upper()

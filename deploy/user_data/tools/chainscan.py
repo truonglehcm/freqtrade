@@ -1,9 +1,9 @@
 """
 chainscan: read a token's whole transfer history and work out which wallets belong together.
 
-    ./chain scan BTW                    scan (resumes where it stopped), print the report
-    ./chain scan BTW --from-block N     start at block N (the token's creation block, from the explorer)
-    ./chain scan BTW --apply            also write the suggested wallets into chain_watch.json "watch"
+    ./chain scan XYZ                    scan (resumes where it stopped), print the report
+    ./chain scan XYZ --from-block N     start at block N (the token's creation block, from the explorer)
+    ./chain scan XYZ --apply            also write the suggested wallets into chain_watch.json "watch"
 
 From every Transfer event since the token was created it rebuilds:
   * balances now -> top holders (exchanges, their deposit addresses, pools and burn addresses removed)

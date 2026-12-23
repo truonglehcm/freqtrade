@@ -1,8 +1,6 @@
 {
-  "_readme": "Addresses the chain container follows. Edit and save: it reloads within 30 seconds. 'watch' = team / insider / top-holder wallets you want reported whenever they move. 'pools' = DEX liquidity pools of the token. 'exchanges' = exchange hot wallets; deposit addresses are learned automatically from them.",
+  "_readme": "Addresses the chain container follows. Edit and save: it reloads within 30 seconds. 'watch' = team / insider / top-holder wallets you want reported whenever they move. 'pools' = DEX liquidity pools of the token. 'exchanges' = exchange hot wallets; deposit addresses are learned automatically from them. 'tokens' = ERC-20 / BEP-20 tokens behind the traded pairs, e.g. \"XYZUSDT\": {\"chain\": \"bsc\", \"contract\": \"0x...\"}. Empty = the container waits (BTC and ETH are native coins, not tokens).",
   "tokens": {
-    "BTWUSDT": {"chain": "bsc", "contract": "0x444045B0EE1ee319A660a5E3d604CA0ffA35ACaA"},
-    "GRVTUSDT": {"chain": "eth", "contract": "0xad29f2723fcdbcf665f210f25e06f97477e417cf"}
   },
   "watch": {
   },

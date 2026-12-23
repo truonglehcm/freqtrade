@@ -2,9 +2,9 @@
 Show the live order flow written by the flow container. Used by ./flow (and by Claude).
 
     ./flow                 summary of every watched pair
-    ./flow GRVT            one pair, more detail
-    ./flow GRVT --json     raw snapshot (all fields)
-    ./flow GRVT --history 60   last 60 one-minute snapshots (score, regime, price, OI, CVD)
+    ./flow ETH            one pair, more detail
+    ./flow ETH --json     raw snapshot (all fields)
+    ./flow ETH --history 60   last 60 one-minute snapshots (score, regime, price, OI, CVD)
 """
 
 import json

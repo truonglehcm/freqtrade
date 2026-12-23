@@ -2,9 +2,9 @@
 Show what the chain container sees on-chain. Used by ./chain (and by Claude).
 
     ./chain              net exchange flow of every watched token + recent notable transfers
-    ./chain BTW          one token
-    ./chain BTW --json   raw snapshot
-    ./chain scan BTW [--from-block N] [--apply]
+    ./chain XYZ          one token
+    ./chain XYZ --json   raw snapshot
+    ./chain scan XYZ [--from-block N] [--apply]
                          read the token's whole history, find the insider wallets (see chainscan.py)
 """
 

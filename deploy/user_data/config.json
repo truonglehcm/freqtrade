@@ -49,8 +49,8 @@
         "ccxt_config": {},
         "ccxt_async_config": {},
         "pair_whitelist": [
-            "BTW/USDT:USDT",
-            "GRVT/USDT:USDT"
+            "BTC/USDT:USDT",
+            "ETH/USDT:USDT"
         ],
         "pair_blacklist": []
     },
