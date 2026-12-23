@@ -150,6 +150,17 @@ Container này **không tự vào lệnh**. Nó chỉ làm 3 việc:
 
 Xem bằng lệnh: `./news` (các lần đang tạm dừng, lịch sắp tới, tin gần đây), `./news --log 50`, `./news --json`.
 
+### Claude đoán trước, chấm điểm sau
+
+Đã kiểm tra 5 cách đọc tiêu đề đơn giản (từ khoá, chấm cảm xúc, máy học) trên tin 2024–2026: **không cách nào đoán được giá sau tin**. Claude đọc hiểu tốt hơn, nhưng nó đã biết kết quả của tin cũ, nên phải kiểm tra theo hai cách không gian lận được. Cả hai đều **không đặt lệnh**.
+
+1. **Tin mới** (tự chạy khi có `ANTHROPIC_API_KEY`): mỗi 2 giờ Claude đọc các tin mới một lần (khoảng 4–6 USD mỗi tháng với `claude-opus-5-5`, dưới 1 USD nếu đặt `NEWS_FORECAST_MODEL=claude-haiku-5-5`), ghi lại coin nào sẽ tăng hay giảm sau 24 giờ và tự tin bao nhiêu. Hết 24 giờ hệ thống lấy giá Binance để chấm. Dự đoán từ 60% trở lên được gửi Telegram, bảng điểm gửi mỗi tuần. Xem bất cứ lúc nào: `./news --score`.
+2. **Thi lại quá khứ** (chạy một lần): Claude Opus 4.6 chỉ được học dữ liệu tới tháng 8/2025, nên tin từ 9/2025 là tin nó chưa biết kết quả.
+   - `./news --backtest`: đếm tin và ước tính chi phí, chưa tốn gì.
+   - `./news --backtest --run`: chạy thật, khoảng 3–4 USD (tối đa khoảng 9 USD), thường xong trong 1 giờ. Ngắt giữa chừng thì chạy lại lệnh này để làm tiếp.
+
+Tiêu chí đạt được chốt trước trong `newsforecast.py`: ít nhất 50 dự đoán, có lời sau phí với t ≥ 2, thắng ≥ 52%, và cả nửa đầu lẫn nửa sau đều dương. Đạt thì bước sau mới là chạy thử bằng tiền giả.
+
 Giới hạn: RSS và thông báo Binance chậm hơn các bot tin tức chuyên nghiệp từ vài giây tới vài phút, nên không dùng để đua vào lệnh theo tin. Lịch vĩ mô phải được thêm tay cho năm 2028. Tin chỉ được dịch là tốt hay xấu theo tiêu đề, nên có thể sai.
 
 ## Nhận xét của Claude trên cảnh báo (tuỳ chọn, cần API key)

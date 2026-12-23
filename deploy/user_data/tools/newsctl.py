@@ -4,6 +4,8 @@ Show what the news container sees. Used by ./news (and by Claude).
     ./news            active pauses, next macro events, recent headlines about the traded coins
     ./news --json     raw state
     ./news --log 50   last 50 logged headlines (all, with scores and the prices at that moment)
+    ./news --score    grade of Claude's blind forecasts so far, and the latest ones
+    ./news --backtest [--run]   exam on past news for an older Claude (without --run: cost estimate only)
 """
 
 import json
@@ -19,7 +21,29 @@ def t(ts):
     return time.strftime("%m-%d %H:%M", time.localtime(ts))
 
 
+def score():
+    from newsforecast import load_trades, read_jsonl, report
+
+    trades = load_trades(DIR)
+    print(report(trades, "== Bảng điểm dự đoán theo tin"))
+    graded = {x["id"]: x for x in trades}
+    for f in read_jsonl(DIR / "forecasts.jsonl")[-15:]:
+        r = graded.get(f["id"], {}).get("r24")
+        result = "đang chờ" if f["id"] not in graded else "không đo được" if r is None else f"giá {r:+.1%}"
+        print(f"   {t(f['ts'])} {f['coin']} {'tăng' if f['direction'] > 0 else 'giảm'} ({f['confidence']}%), "
+              f"{result}: {f['title'][:90]}")
+    return 0
+
+
 def main(argv):
+    if "--backtest" in argv:
+        import asyncio
+
+        import newsbacktest
+
+        return asyncio.run(newsbacktest.main(argv))
+    if "--score" in argv:
+        return score()
     try:
         s = json.loads((DIR / "state.json").read_text())
     except (OSError, ValueError):

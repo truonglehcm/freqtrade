@@ -21,6 +21,7 @@ What it does with that (it never places orders):
       - strong good news: no new shorts for NEWS_BLOCK_MIN.
   * Appends every headline with the price at that moment to news_data/log.jsonl, so that later we
     can measure which kinds of news actually moved the price before letting the bot trade on them.
+  * With Claude enabled, also records blind 24h forecasts and grades them later (newsforecast.py).
 """
 
 from __future__ import annotations
@@ -40,6 +41,7 @@ from pathlib import Path
 
 import aiohttp
 
+from newsforecast import Forecaster
 from notify import send_telegram
 
 
@@ -417,6 +419,7 @@ async def handle(item: dict, st: NewsState, claude: ClaudeScorer, bases: list[st
 
 async def main() -> None:
     st, claude = NewsState(), ClaudeScorer()
+    forecaster = Forecaster(st.dir)
     first = not st.seen  # empty history: don't alert on what the feeds already hold
     warned_macro: set[str] = set()
     async with aiohttp.ClientSession() as session:
@@ -440,7 +443,10 @@ async def main() -> None:
                     continue
                 if st.is_new(it["id"]):
                     await handle(it, st, claude, bases, session, alert=not first)
+                    if not first:
+                        forecaster.add(it, now)
             st.save_seen()
+            forecaster.tick(session, now)
             for e in macro:  # reminder when the pause starts
                 key = f"{e['name']}@{int(e['ts'])}"
                 if e["ts"] - MACRO_BEFORE_MIN * 60 <= now < e["ts"] and key not in warned_macro:

@@ -405,6 +405,112 @@ def test_news_rules():
         assert st.blocks[-1]["sym"] == "*" and st.blocks[-1]["side"] == "long"
 
 
+def test_news_forecast():
+    import asyncio
+
+    import newsbacktest as bt
+    import newsforecast as nf
+
+    def tr(day, coin, d, r24, conf=70):
+        return {"ts": day * 86400, "coin": coin, "direction": d, "confidence": conf, "r24": r24, "r4": r24 / 2}
+
+    # a short that falls 2% earns 2% minus cost; the second forecast on an open position doesn't count
+    g = nf.grade([tr(1, "ETH", -1, -0.02)])
+    assert abs(g["mean"] - (0.02 - nf.COST)) < 1e-12 and g["win"] == 1
+    kept = nf.one_per_coin_day([tr(1.5, "ETH", 1, 0), tr(1, "ETH", 1, 0), tr(1.5, "SOL", 1, 0), tr(2, "ETH", 1, 0)])
+    assert [(t["ts"] / 86400, t["coin"]) for t in kept] == [(1, "ETH"), (1.5, "SOL"), (2, "ETH")]
+
+    # a steady small edge passes only with enough forecasts; ten trades on one day are not ten observations
+    good = [tr(i, "ETH", 1, 0.01 if i % 4 else -0.01) for i in range(80)]
+    assert nf.passed(nf.grade(good)) is True
+    assert nf.passed(nf.grade(good[:40])) is None
+    assert nf.passed(nf.grade([tr(i, "ETH", 1, 0.0005) for i in range(80)])) is False  # does not cover the cost
+    clustered = [tr(i // 10, f"C{i}", 1, 0.02 if (i // 10) % 2 else -0.015) for i in range(80)]
+    spread = [tr(i, "ETH", 1, 0.02 if i % 2 else -0.015) for i in range(80)]
+    assert abs(nf.grade(clustered)["t"]) != abs(nf.grade(spread)["t"])
+    text = nf.report([tr(i, "ETH", 1, 0.01, conf=55) for i in range(80)], "x")
+    assert "chưa có dự đoán" in text  # low confidence is recorded, not graded
+
+    def msg(calls, stop="end_turn"):
+        body = calls if isinstance(calls, str) else json.dumps({"calls": calls})
+        return SimpleNamespace(stop_reason=stop, model="m", content=[SimpleNamespace(type="text", text=body)])
+
+    call = {"n": 1, "coin": "ethusdt", "direction": -1, "confidence": 130, "why_vi": "y"}
+    assert nf.parse_calls(msg([call, {**call, "n": 9}]), 2) == [{**call, "coin": "ETH", "confidence": 100}]
+    assert nf.parse_calls(msg([call], "refusal"), 2) == [] and nf.parse_calls(msg("{"), 2) == []
+
+    # sitemaps: articles edited long after publication are dropped
+    row = "<url><loc>{}</loc>\n<lastmod>{}</lastmod></url>".format
+    xml = row("https://www.theblock.co/news/markets/2025-10-01-some-coin-falls-123", "2025-10-01T10:00:00Z")
+    xml += row("https://www.theblock.co/news/markets/2025-10-01-old-story-124", "2026-08-01T10:00:00Z")
+    assert [x["title"] for x in bt.parse_theblock(xml)] == ["some coin falls"]
+    xml = row("https://decrypt.co/10/first", "2025-10-01T10:00:00+00:00") + row("https://decrypt.co/11/edited-later", "2025-12-01T10:00:00+00:00")
+    xml += row("https://decrypt.co/12/third", "2025-10-01T12:00:00+00:00")
+    assert sorted(x["title"] for x in bt.parse_decrypt(xml)) == ["first", "third"]
+    assert sorted(sum(bt.groups([{}] * 60), [])) == list(range(60))
+
+    class Px:
+        def __init__(self, session):
+            pass
+
+        async def symbol(self, coin):
+            return {"ETH": "ETHUSDT"}.get(coin)
+
+        async def klines(self, symbol, interval, start, limit):
+            return [(start + i * 3600, 100.0 + i) for i in range(limit)]
+
+        async def open_after(self, symbol, ts):
+            return 100.0 - (ts - t0) / 3600  # falls 1 per hour
+
+    sent, asked = [], []
+
+    async def fake_send(session, text):
+        sent.append(text)
+
+    class Messages:
+        async def create(self, **kw):
+            asked.append(kw)
+            if len(asked) == 1:
+                raise RuntimeError("network")
+            return msg([call, {**call, "coin": "NOPE"}])
+
+    old = nf.Prices, nf.send_telegram
+    nf.Prices, nf.send_telegram = Px, fake_send
+    try:
+        with tempfile.TemporaryDirectory() as d:
+            t0 = time.time()
+
+            async def run():
+                fc = nf.Forecaster(Path(d))
+                fc.add({"id": "a", "title": "T", "source": "s", "ts": t0}, t0)
+                assert fc.buffer == []  # off without an API key
+                fc.client, fc._anthropic = SimpleNamespace(beta=SimpleNamespace(messages=Messages())), SimpleNamespace(AuthenticationError=KeyError)
+                fc.add({"id": "a", "title": "Ether bridge hacked", "source": "s", "ts": t0}, t0)
+                fc.add({"id": "b", "title": "stale", "source": "s", "ts": t0 - 9 * 3600}, t0)
+                fc.next_call = 0
+                fc.tick(None, t0)
+                await asyncio.gather(*fc.tasks.values())
+                assert len(fc.buffer) == 1 and not (Path(d) / "forecasts.jsonl").exists()  # failed: kept for the next try
+                fc.next_call = 0
+                fc.tick(None, t0)
+                await asyncio.gather(*fc.tasks.values())
+                assert fc.buffer == [] and "1. Ether bridge hacked" in asked[1]["messages"][0]["content"]
+                assert len(sent) == 1 and "không vào lệnh" in sent[0]
+                rows = nf.read_jsonl(Path(d) / "forecasts.jsonl")
+                assert [r["coin"] for r in rows] == ["ETH"]
+                await fc.settle(None)
+                assert nf.load_trades(Path(d)) == []  # 24h not over yet
+                (Path(d) / "forecasts.jsonl").write_text(json.dumps({**rows[0], "ts": t0 - 2 * 86400}) + "\n")
+                await fc.settle(None)
+                await fc.settle(None)
+                done = nf.load_trades(Path(d))
+                assert len(done) == 1 and done[0]["r24"] < 0 and len(sent) == 2 and "Bảng điểm" in sent[1]
+
+            asyncio.run(run())
+    finally:
+        nf.Prices, nf.send_telegram = old
+
+
 def test_overbought_short_strategy():
     try:
         import numpy as np
