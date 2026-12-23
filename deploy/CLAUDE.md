@@ -42,6 +42,17 @@ which calls the bot's REST API inside the container. Never print or copy values 
 - `./chain XYZ --json` has a `signal` block. FlowStrategy obeys it: `block_long` = no new longs and open longs
   are closed; `block_short` = no new shorts. Mention it when explaining why the bot did or did not trade.
 
+## Live news (do freely)
+```
+./news             # active entry pauses, next CPI/FOMC, recent headlines about the traded coins
+./news --log 50    # every logged headline with its score and the prices at that moment
+./news --json      # raw state
+```
+- FlowStrategy obeys the pauses: no new trades around CPI/FOMC, no new longs after strong bad news, no new
+  shorts after strong good news. Mention it when explaining why the bot did or did not trade.
+- A headline score is a guess from the title (keyword rules or Claude), not a verified effect on price.
+- Macro dates live in `user_data/macro_events.json`; add new ones there when the owner asks.
+
 ## Actions (change the bot)
 ```
 ./bot forceenter ETH/USDT:USDT long stake_amount=20   # or: short

@@ -17,6 +17,10 @@ On-chain gate (from the "chain" container, when its data is fresh): insider wall
 moving tokens to exchanges block new longs and close open longs; heavy net withdrawals block new shorts.
 Without chain data the gate does nothing.
 
+News gate (from the "news" container, when its data is fresh): no new trades around US macro events
+(CPI, FOMC); strong bad news about the coin or the whole market blocks new longs, strong good news blocks
+new shorts, for NEWS_BLOCK_MIN. It never opens or closes a trade by itself.
+
 Thresholds are environment variables (see .env.example). This is a first version to be validated
 with dry-run and a tiny live test; it is NOT a proven profitable strategy.
 """
@@ -47,6 +51,8 @@ MAX_SPREAD_PCT = _f("FLOW_MAX_SPREAD_PCT", 0.3)
 MAX_AGE_S = _f("FLOW_MAX_AGE_S", 20)
 CHAIN_MAX_AGE_S = _f("CHAIN_MAX_AGE_S", 600)
 CHAIN_GATE = os.environ.get("CHAIN_GATE", "true").lower() in ("1", "true", "yes", "on")
+NEWS_MAX_AGE_S = _f("NEWS_MAX_AGE_S", 300)
+NEWS_GATE = os.environ.get("NEWS_GATE", "true").lower() in ("1", "true", "yes", "on")
 
 NO_LONG = {"DISTRIBUTION", "LONG_FLUSH", "DUMP_NEW_SHORTS"}
 NO_SHORT = {"SHORT_SQUEEZE", "PUMP_NEW_LONGS", "ACCUMULATION"}
@@ -88,9 +94,32 @@ class FlowStrategy(SafeSampleStrategy):
             return {}
         return snap.get("signal") or {}
 
-    def _side_allowed(self, snap: dict | None, side: str, chain: dict | None = None) -> tuple[bool, str]:
+    def _news_block(self, pair: str, side: str) -> str | None:
+        """Why news forbids a new `side` trade on `pair` now, or None."""
+        if not NEWS_GATE:
+            return None
+        path = Path(self.config["user_data_dir"]) / "news_data" / "state.json"
+        try:
+            snap = json.loads(path.read_text())
+        except (OSError, ValueError):
+            return None
+        now = time.time()
+        if now - snap.get("ts", 0) > NEWS_MAX_AGE_S:
+            return None
+        base = _symbol(pair).removesuffix("USDT")
+        for b in snap.get("block", []):
+            if b.get("until", 0) > now and b.get("sym") in ("*", base) and b.get("side") in ("both", side):
+                return b.get("why", "news")
+        return None
+
+    def _side_allowed(self, snap: dict | None, side: str, chain: dict | None = None,
+                      pair: str | None = None) -> tuple[bool, str]:
         if snap is None:
             return False, "no fresh flow data"
+        if pair is not None:
+            why = self._news_block(pair, side)
+            if why:
+                return False, f"news: {why}"
         chain = chain or {}
         if side == "long" and chain.get("block_long"):
             return False, f"on-chain: {chain.get('why')}"
@@ -126,9 +155,9 @@ class FlowStrategy(SafeSampleStrategy):
         chain = self._chain_signal(metadata["pair"])
         rsi = dataframe["rsi"].iloc[-1]
         last = dataframe.index[-1]
-        if self._side_allowed(snap, "long", chain)[0] and rsi < 75:
+        if self._side_allowed(snap, "long", chain, metadata["pair"])[0] and rsi < 75:
             dataframe.loc[last, ["enter_long", "enter_tag"]] = (1, f"flow_long {snap['regime']}")
-        elif self.can_short and self._side_allowed(snap, "short", chain)[0] and rsi > 25:
+        elif self.can_short and self._side_allowed(snap, "short", chain, metadata["pair"])[0] and rsi > 25:
             dataframe.loc[last, ["enter_short", "enter_tag"]] = (1, f"flow_short {snap['regime']}")
         return dataframe
 
@@ -150,7 +179,7 @@ class FlowStrategy(SafeSampleStrategy):
         **kwargs,
     ) -> bool:
         # Re-check with the newest snapshot right before the order goes out.
-        ok, why = self._side_allowed(self._flow(pair), side, self._chain_signal(pair))
+        ok, why = self._side_allowed(self._flow(pair), side, self._chain_signal(pair), pair)
         if not ok:
             self.dp.send_msg(f"{pair}: bỏ lệnh {side} ({why})")
         return ok

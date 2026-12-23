@@ -113,6 +113,28 @@ Muốn xem báo cáo quét đầy đủ: `./chain scan XYZ`. Ví anh tự thêm 
 
 Giới hạn cần biết: `./chain scan` suy ra ví nội bộ từ đường đi của token chứ không biết danh tính, nên có thể lẫn ví quỹ đầu tư hay ví airdrop; token nằm trong contract vesting/multisig chỉ thấy khi nó được chuyển ra; nạp lên sàn chưa chắc là bán ngay; node RPC công khai có thể chậm hoặc giới hạn, khi đó đặt node riêng ở `CHAIN_RPC_BSC` / `CHAIN_RPC_ETH`. Khi chạy lần đầu nó đọc lại khoảng 20.000 block gần nhất để học ví nạp.
 
+## Tin tức live (container `news`)
+
+Container `news` đọc mỗi 30 giây:
+- **thông báo của Binance**: niêm yết, hủy niêm yết và các thông báo khác;
+- **RSS** của CoinDesk, Cointelegraph, Decrypt và The Block (đổi được ở `NEWS_RSS`);
+- **lịch kinh tế Mỹ** ở `user_data/macro_events.json`: ngày công bố CPI và lãi suất Fed (FOMC) năm 2027, lấy từ lịch chính thức của BLS và Fed.
+
+Mỗi tin được chấm: nói về coin nào (hoặc `*` là cả thị trường), tốt hay xấu, mạnh cỡ nào (0–3). Việc chấm làm bằng từ khoá. Nếu có `ANTHROPIC_API_KEY`, Claude chấm lại những tin quan trọng và tóm tắt một câu tiếng Việt, tối đa `NEWS_CLAUDE_MAX_PER_HOUR` lần mỗi giờ.
+
+Container này **không tự vào lệnh**. Nó chỉ làm 3 việc:
+1. Gửi Telegram khi có tin mạnh (mức ≥ `NEWS_ALERT_MIN_STRENGTH`) hoặc có tin về coin đang trade.
+2. **Tạm dừng vào lệnh mới**:
+   - mọi cặp, từ 30 phút trước tới 60 phút sau giờ công bố CPI/FOMC, vì đây là lúc giá giật hai chiều và dễ quét cắt lỗ;
+   - tin xấu mạnh (mức ≥ 2) về coin hoặc cả thị trường: không mở long trong `NEWS_BLOCK_MIN` phút;
+   - tin tốt mạnh: không mở short trong `NEWS_BLOCK_MIN` phút.
+   Lệnh đang mở vẫn do stoploss và dòng tiền quản lý. Tắt phần này bằng `NEWS_GATE=false`.
+3. Ghi mọi tin kèm giá lúc đó vào `user_data/news_data/log.jsonl`. Sau vài tuần sẽ đo được loại tin nào thật sự báo trước được giá, rồi mới tính chuyện cho bot vào lệnh theo tin.
+
+Xem bằng lệnh: `./news` (các lần đang tạm dừng, lịch sắp tới, tin gần đây), `./news --log 50`, `./news --json`.
+
+Giới hạn: RSS và thông báo Binance chậm hơn các bot tin tức chuyên nghiệp từ vài giây tới vài phút, nên không dùng để đua vào lệnh theo tin. Lịch vĩ mô phải được thêm tay cho năm 2028. Tin chỉ được dịch là tốt hay xấu theo tiêu đề, nên có thể sai.
+
 ## Nhận xét của Claude trên cảnh báo (tuỳ chọn, cần API key)
 
 Điền `ANTHROPIC_API_KEY=` trong `.env` (tạo key ở https://platform.claude.com, tự dán vào file, **không gửi key qua chat**), rồi `docker compose up -d`. Khi có cảnh báo premium + OI hoặc nạp lên sàn, Claude nhận số liệu dòng tiền hiện tại và gửi thêm một tin Telegram ngắn giải thích. Claude **chỉ nhận xét, không đặt lệnh**. Mặc định dùng `claude-opus-5-5`, tối đa `CLAUDE_MAX_CALLS_PER_HOUR=6` lần gọi mỗi giờ cho mỗi container (mỗi lần khoảng vài nghìn token, cỡ 0,01 đến 0,03 USD). Bỏ trống key thì mọi thứ khác vẫn chạy bình thường.

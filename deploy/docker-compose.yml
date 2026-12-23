@@ -40,6 +40,7 @@ services:
     depends_on:
       - flow
       - chain
+      - news
     logging:
       driver: json-file
       options:
@@ -86,6 +87,28 @@ services:
     container_name: freqtrade-chain
     restart: unless-stopped
     entrypoint: ["python", "/freqtrade/user_data/tools/chainwatch.py"]
+    volumes:
+      - "./user_data:/freqtrade/user_data"
+    env_file:
+      - path: .env
+        required: false
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  # Live news watcher: Binance announcements, crypto news RSS and the US macro calendar
+  # (user_data/macro_events.json). Scores headlines (keyword rules, plus Claude when ANTHROPIC_API_KEY
+  # is set), sends Telegram alerts and writes user_data/news_data/ for FlowStrategy and ./news.
+  news:
+    image: freqtrade-monitor:local
+    build:
+      context: .
+      dockerfile: monitor.Dockerfile
+    container_name: freqtrade-news
+    restart: unless-stopped
+    entrypoint: ["python", "/freqtrade/user_data/tools/newswatch.py"]
     volumes:
       - "./user_data:/freqtrade/user_data"
     env_file:

@@ -5,3 +5,4 @@ bot text eol=lf
 flow text eol=lf
 chain text eol=lf
 *.cmd text eol=crlf
+news text eol=lf

@@ -140,13 +140,16 @@ say "Dòng tiền (./flow)"
 ./flow || warn "Chưa có số liệu dòng tiền. Xem: docker compose logs --tail 50 flow"
 say "On-chain (./chain)"
 ./chain || warn "Chưa có số liệu on-chain (lần đầu cần vài phút để đọc lịch sử). Xem: docker compose logs --tail 50 chain"
+say "Tin tức (./news)"
+./news || warn "Chưa có số liệu tin tức. Xem: docker compose logs --tail 50 news"
 
 cat <<'EOF'
 
 Xong. Lệnh hay dùng (chạy trong thư mục này):
   ./flow            dòng tiền live          ./chain          dòng token on-chain
+  ./news            tin tức, lịch vĩ mô, các lần tạm dừng
   ./bot status      lệnh đang mở            ./bot profit     lãi lỗ
-  docker compose logs --tail 50 flow chain freqtrade     xem log
+  docker compose logs --tail 50 flow chain news freqtrade     xem log
   docker compose down                        tắt        docker compose up -d      bật lại
 Giao diện web: http://127.0.0.1:8080  (user: freqtrader, mật khẩu: dòng API_PASSWORD trong .env)
 EOF

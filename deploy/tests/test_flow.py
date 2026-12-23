@@ -313,6 +313,90 @@ def test_strategy_rules():
         put(flow_score=0.0)
         assert strat.custom_exit("ETH/USDT:USDT", short_t, now, 1, 0) is None
 
+        # news gate
+        (Path(d) / "news_data").mkdir()
+
+        def news(age=0, **b):
+            blk = [{"sym": "ETH", "side": "long", "until": int(time.time()) + 600, "why": "test", **b}]
+            (Path(d) / "news_data" / "state.json").write_text(json.dumps({"ts": int(time.time()) - age, "block": blk}))
+
+        chain()  # clear on-chain blocks
+        good_long, good_short = put(flow_score=0.5), put(flow_score=-0.5)
+        assert strat._side_allowed(good_long, "long", {}, "ETH/USDT:USDT")[0]  # no news file
+        news()
+        assert not strat._side_allowed(good_long, "long", {}, "ETH/USDT:USDT")[0]
+        assert strat._side_allowed(good_short, "short", {}, "ETH/USDT:USDT")[0]
+        assert strat._side_allowed(good_long, "long", {}, "SOL/USDT:USDT")[0]  # other coin
+        news(sym="*", side="both")
+        assert not strat._side_allowed(good_short, "short", {}, "SOL/USDT:USDT")[0]
+        news(until=int(time.time()) - 1)
+        assert strat._side_allowed(good_long, "long", {}, "ETH/USDT:USDT")[0]  # expired
+        news(age=3600)
+        assert strat._side_allowed(good_long, "long", {}, "ETH/USDT:USDT")[0]  # stale news data ignored
+
+
+def test_news_rules():
+    import newswatch as nw
+
+    bases = ["ETH", "SOL", "XRP"]
+    assert nw.find_coins("Solana DEX drained in $40M exploit", bases) == ["SOL"]
+    assert "*" in nw.find_coins("Fed holds interest rate, Powell signals patience", bases)
+    assert "*" in nw.find_coins("Bitcoin tops $150K", bases)
+    assert nw.find_coins("Second-hand market report", bases) == []  # "sec" inside a word
+    assert nw.find_coins("Ether ETF sees record inflows", bases)[0] == "ETH"
+    assert nw.rule_score("Solana DEX drained in $40M exploit") == (-1, 3)
+    assert nw.rule_score("Binance Will Delist XRP") == (-1, 3)
+    assert nw.rule_score("Binance Will List FOO (FOO) with Seed Tag") == (1, 2)
+    assert nw.rule_score("SEC approves spot SOL ETF") == (1, 3)
+    assert nw.rule_score("Analyst says ETH could double") == (0, 0)
+
+    rss = """<rss><channel><item><title>Ethereum exploit drains $10M</title><link>https://x/1</link>
+    <pubDate>Wed, 23 Dec 2026 06:00:00 GMT</pubDate></item></channel></rss>"""
+    items = nw.parse_rss(rss, "x")
+    assert items[0]["title"].startswith("Ethereum") and items[0]["ts"] > 1.7e9
+    atom = """<feed xmlns="http://www.w3.org/2005/Atom"><entry><title>A</title><link href="https://y/2"/>
+    <updated>2026-12-23T06:00:00Z</updated></entry></feed>"""
+    assert nw.parse_rss(atom, "y")[0]["link"] == "https://y/2"
+    b = nw.parse_binance({"data": {"catalogs": [{"catalogName": "Delisting", "articles": [
+        {"title": "Binance Will Delist XRP", "code": "abc", "releaseDate": 1797300000000}]}]}})
+    assert b[0]["source"] == "Binance: Delisting" and b[0]["ts"] == 1797300000
+
+    with tempfile.TemporaryDirectory() as d:
+        f = Path(d) / "m.json"
+        f.write_text(json.dumps({"events": [{"utc": "2027-01-13T13:30:00Z", "name": "CPI"}]}))
+        ev = nw.load_macro(f)
+        t0 = ev[0]["ts"]
+        assert nw.macro_blocks(ev, t0 - 31 * 60) == []
+        assert nw.macro_blocks(ev, t0 - 29 * 60)[0]["side"] == "both"
+        assert nw.macro_blocks(ev, t0 + 59 * 60) and not nw.macro_blocks(ev, t0 + 61 * 60)
+        assert len(nw.load_macro(UD / "macro_events.json")) >= 20
+
+        st = nw.NewsState(Path(d) / "news")
+        assert st.is_new("a") and not st.is_new("a")
+        st.add_block("ETH", "long", t0 + 60, "x")
+        st.add_block("SOL", "long", t0 - 11, "old")
+        snap = st.snapshot(ev, t0 - 10)
+        assert {b["sym"] for b in snap["block"]} == {"ETH", "*"}
+
+        import asyncio
+
+        class NoClaude:
+            async def score(self, *a):
+                return None
+
+        sent = []
+
+        async def fake_send(session, text):
+            sent.append(text)
+
+        nw.send_telegram = fake_send
+        st = nw.NewsState(Path(d) / "news2")
+        item = {"id": "1", "source": "x", "title": "Solana DEX drained in $40M exploit", "link": "", "ts": time.time()}
+        asyncio.run(nw.handle(item, st, NoClaude(), bases, None, alert=True))
+        assert sent and "SOL" in sent[0] and st.blocks[0] == {**st.blocks[0], "sym": "SOL", "side": "long"}
+        asyncio.run(nw.handle({**item, "id": "2", "title": "Weekly recap"}, st, NoClaude(), bases, None, alert=True))
+        assert len(sent) == 1 and len((Path(d) / "news2" / "log.jsonl").read_text().splitlines()) == 2
+
 
 if __name__ == "__main__":
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
