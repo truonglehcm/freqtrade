@@ -16,7 +16,8 @@ What it does with that (it never places orders):
   * Writes user_data/news_data/state.json, read by FlowStrategy:
       - around each macro event (NEWS_MACRO_BEFORE_MIN before .. NEWS_MACRO_AFTER_MIN after):
         no new trades on any pair;
-      - strong bad news (strength >= 2) about a coin or the market: no new longs for NEWS_BLOCK_MIN;
+      - strong bad news about a traded coin (strength >= 2) or the whole market (strength 3):
+        no new longs for NEWS_BLOCK_MIN;
       - strong good news: no new shorts for NEWS_BLOCK_MIN.
   * Appends every headline with the price at that moment to news_data/log.jsonl, so that later we
     can measure which kinds of news actually moved the price before letting the bot trade on them.
@@ -91,7 +92,7 @@ MARKET_WORDS = [
 ]
 # (pattern, direction, strength). First match per direction wins the strength; both can match.
 RULES = [
-    (r"\b(hack(ed)?|exploit(ed)?|drain(ed)?|stolen|breach)\b", -1, 3),
+    (r"\b(hack(s|ed|ers?)?|exploit(s|ed)?|drain(s|ed)?|stolen|theft|breach)\b", -1, 3),
     (r"\b(delist(s|ing|ed)?|will (remove|delist))\b", -1, 3),
     (r"\b(halts?|suspends?|pauses?) (withdrawals|deposits|trading)\b", -1, 3),
     (r"\b(insolven(t|cy)|bankrupt(cy)?|collapse[sd]?)\b", -1, 3),
@@ -121,8 +122,8 @@ def find_coins(text: str, bases: list[str]) -> list[str]:
         names = [b.lower()] + ALIASES.get(b, [])
         if any(re.search(rf"(?<![a-z0-9]){re.escape(n)}(?![a-z0-9])", t) for n in names):
             out.append(b)
-    if any(re.search(rf"\b{re.escape(w.strip())}\b", t) for w in MARKET_WORDS) or re.search(r"(?<![a-z])(crypto|bitcoin|btc)(?![a-z])", t):
-        out.append("*")  # bitcoin news moves the whole market
+    if any(re.search(rf"\b{re.escape(w.strip())}\b", t) for w in MARKET_WORDS) or re.search(r"(?<![a-z])(bitcoin|btc)(?![a-z])", t):
+        out.append("*")  # macro, regulation and bitcoin news move the whole market
     return out
 
 
@@ -397,6 +398,8 @@ async def handle(item: dict, st: NewsState, claude: ClaudeScorer, bases: list[st
     if strength >= 2 and direction != 0 and fresh:
         side = "long" if direction < 0 else "short"
         for c in coins:
+            if c == "*" and strength < 3:
+                continue  # pause the whole market only for major news
             st.add_block(c, side, now + BLOCK_MIN * 60, f"tin {'xấu' if direction < 0 else 'tốt'}: {text[:80]}")
     traded = [c for c in coins if c != "*"]
     if strength >= ALERT_MIN_STRENGTH or (traded and strength >= 1):
@@ -405,7 +408,8 @@ async def handle(item: dict, st: NewsState, claude: ClaudeScorer, bases: list[st
         if summary:
             msg += f"\n🤖 {summary}"
         if strength >= 2 and direction != 0 and fresh:
-            msg += f"\nBot: không mở {'long' if direction < 0 else 'short'} mới trong {BLOCK_MIN:.0f} phút."
+            if [c for c in coins if c != "*"] or strength >= 3:
+                msg += f"\nBot: không mở {'long' if direction < 0 else 'short'} mới trong {BLOCK_MIN:.0f} phút."
         if item.get("link"):
             msg += f"\n{item['link']}"
         await send_telegram(session, msg)

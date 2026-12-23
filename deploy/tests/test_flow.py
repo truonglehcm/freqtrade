@@ -349,6 +349,8 @@ def test_news_rules():
     assert nw.rule_score("Binance Will List FOO (FOO) with Seed Tag") == (1, 2)
     assert nw.rule_score("SEC approves spot SOL ETF") == (1, 3)
     assert nw.rule_score("Analyst says ETH could double") == (0, 0)
+    assert nw.rule_score("Crypto exchange Paribu to cover losses after hot wallet theft") == (-1, 3)
+    assert nw.find_coins("Crypto exchange Paribu to cover losses", bases) == []  # generic "crypto" is not market-wide
 
     rss = """<rss><channel><item><title>Ethereum exploit drains $10M</title><link>https://x/1</link>
     <pubDate>Wed, 23 Dec 2026 06:00:00 GMT</pubDate></item></channel></rss>"""
@@ -396,6 +398,11 @@ def test_news_rules():
         assert sent and "SOL" in sent[0] and st.blocks[0] == {**st.blocks[0], "sym": "SOL", "side": "long"}
         asyncio.run(nw.handle({**item, "id": "2", "title": "Weekly recap"}, st, NoClaude(), bases, None, alert=True))
         assert len(sent) == 1 and len((Path(d) / "news2" / "log.jsonl").read_text().splitlines()) == 2
+        n = len(st.blocks)
+        asyncio.run(nw.handle({**item, "id": "3", "title": "SEC sues bitcoin miner"}, st, NoClaude(), bases, None, alert=True))
+        assert len(st.blocks) == n  # market-wide, strength 2: alert but no pause
+        asyncio.run(nw.handle({**item, "id": "4", "title": "Bitcoin bridge hacked for $500M"}, st, NoClaude(), bases, None, alert=True))
+        assert st.blocks[-1]["sym"] == "*" and st.blocks[-1]["side"] == "long"
 
 
 if __name__ == "__main__":

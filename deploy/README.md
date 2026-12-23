@@ -126,8 +126,8 @@ Container này **không tự vào lệnh**. Nó chỉ làm 3 việc:
 1. Gửi Telegram khi có tin mạnh (mức ≥ `NEWS_ALERT_MIN_STRENGTH`) hoặc có tin về coin đang trade.
 2. **Tạm dừng vào lệnh mới**:
    - mọi cặp, từ 30 phút trước tới 60 phút sau giờ công bố CPI/FOMC, vì đây là lúc giá giật hai chiều và dễ quét cắt lỗ;
-   - tin xấu mạnh (mức ≥ 2) về coin hoặc cả thị trường: không mở long trong `NEWS_BLOCK_MIN` phút;
-   - tin tốt mạnh: không mở short trong `NEWS_BLOCK_MIN` phút.
+   - tin xấu mạnh về coin đang trade (mức ≥ 2) hoặc tin rất lớn cho cả thị trường (mức 3, ví dụ vụ hack lớn hay tin về Fed): không mở long trong `NEWS_BLOCK_MIN` phút;
+   - tin tốt mạnh: ngược lại, không mở short.
    Lệnh đang mở vẫn do stoploss và dòng tiền quản lý. Tắt phần này bằng `NEWS_GATE=false`.
 3. Ghi mọi tin kèm giá lúc đó vào `user_data/news_data/log.jsonl`. Sau vài tuần sẽ đo được loại tin nào thật sự báo trước được giá, rồi mới tính chuyện cho bot vào lệnh theo tin.
 
