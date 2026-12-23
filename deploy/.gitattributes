@@ -1,0 +1,8 @@
+# Shell scripts must keep LF endings even when cloned on Windows
+* text=auto
+*.sh text eol=lf
+bot text eol=lf
+flow text eol=lf
+chain text eol=lf
+*.cmd text eol=crlf
+news text eol=lf

@@ -1,0 +1,6 @@
+{$API_DOMAIN} {
+	@denied not remote_ip {$API_ALLOWED_IPS}
+	respond @denied "Forbidden" 403
+
+	reverse_proxy freqtrade:8080
+}
