@@ -8,12 +8,14 @@ Entry (on 5m candle close), SHORT only:
 Exit: take profit at a 3% price drop (minimal_roi 0.06 at 2x), stoploss at an 8% price rise
 (-0.16 at 2x, on the exchange), or close after 48 hours.
 
-How it was chosen (see /mnt/project-files/winrate-study/ in the project): 480 rule variants were
-tried on 7 altcoins, 01/2025 - 11/2026, with real fees and funding. This family was the only one with
-profit in both halves. Without the BTC filter it lost the whole account on 12 coins that were not used
-for the choice. With the BTC filter (one rule fixed in advance) it made money on both coin sets in both
-halves: win rate 62-68%, but only +0.04% to +0.47% per trade on margin, and drawdowns of 18-54%.
-That is a thin edge from one market period. Dry-run it before any real money.
+STATUS: NOT VALIDATED. Dry-run only.
+How it was chosen (see winrate-study/ in the project files): 480 rule variants were tried on 7 altcoins,
+01/2025 - 11/2026, with real fees and funding. This family was the only one with profit in both halves.
+It then lost the whole account on 12 other coins, and the BTC filter was added after seeing that loss,
+so the later good numbers on those 12 coins (win rate 62-68%) were not a clean test.
+The clean test came afterwards, on 2021 - 2024 (19 coins, 6,111 trades): 65% wins, but -0.30% of margin
+per trade on average, and a 50 USDT account was wiped out in 2021. It only did well in 2023 - 2024
+and 2025 - 2026. See regime-study/ in the project files.
 """
 
 import json

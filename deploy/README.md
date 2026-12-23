@@ -45,13 +45,11 @@ Thư mục này chứa mọi thứ để chạy bot liên tục bằng Docker:
 
 Bot thoát lệnh khi giá giảm 3% (chốt lời), khi giá tăng 8% (cắt lỗ), hoặc sau 48 giờ. Các mức này chỉnh ở `OBS_*` trong `.env`.
 
-Kết quả kiểm trên dữ liệu thật của Binance (01/2025 → 11/2026, đã tính phí 0,05%, trượt giá 0,02% và funding):
-- 7 coin dùng lúc chọn chiến lược: thắng 62%;
-- 12 coin chưa dùng tới lúc chọn: thắng 68%;
-- có lãi ở cả nửa đầu lẫn nửa sau giai đoạn;
-- nhưng lãi trung bình rất mỏng, chỉ +0,04% đến +0,47% ký quỹ mỗi lệnh, và vốn từng sụt 18–54%.
+**Chiến lược này chưa được chứng minh, chỉ nên chạy thử (dry-run).** Kết quả trên dữ liệu thật của Binance, đã tính phí, trượt giá và funding:
+- 01/2025 → 11/2026 (giai đoạn dùng để chọn): thắng 62–68%, lãi rất mỏng, +0,04% đến +0,47% ký quỹ mỗi lệnh, vốn từng sụt 18–54%. Bộ lọc BTC được thêm sau khi thấy chiến lược cháy tài khoản trên 12 coin, nên các số này không phải bài kiểm tra độc lập.
+- 2021 → 2024 (giai đoạn chưa dùng tới, 19 coin, 6.111 lệnh): vẫn thắng 65% nhưng trung bình **lỗ 0,30% ký quỹ mỗi lệnh**, và tài khoản 50 USDT **cháy ngay trong năm 2021**.
 
-Nếu bỏ điều kiện BTC đang giảm, chiến lược này làm cháy tài khoản trên 12 coin mới. Như vậy lợi thế của nó phụ thuộc vào việc thị trường đang giảm, và có thể biến mất khi thị trường đổi chiều. Cần chạy thử (dry-run) vài tuần trước khi dùng tiền thật. Báo cáo đầy đủ ở thư mục `winrate-study` của project.
+Tỉ lệ thắng cao không có nghĩa là có lãi: một lần cắt lỗ 8% ăn hết gần ba lần chốt lời 3%. Báo cáo đầy đủ ở thư mục `winrate-study` và `regime-study` của project.
 
 ## Hai cách bot vào lệnh
 
@@ -259,7 +257,7 @@ Muốn gọi API trực tiếp qua HTTPS (ví dụ xem FreqUI trên điện tho�
 Chỉ làm sau khi đã chạy dry-run ít nhất 1–2 tuần và kết quả chấp nhận được.
 
 1. Điền `BINANCE_API_KEY`, `BINANCE_API_SECRET` vào `.env`.
-2. Đổi `DRY_RUN=false`. Kiểm tra lại `STAKE_AMOUNT`, `MAX_OPEN_TRADES` và `LEVERAGE` theo số vốn anh chấp nhận mất.
+2. Đổi `DRY_RUN=false`. Hiện chưa có strategy nào trong bộ này qua được kiểm tra trên dữ liệu mới, nên em khuyên giữ dry-run. Kiểm tra lại `STAKE_AMOUNT`, `MAX_OPEN_TRADES` và `LEVERAGE` theo số vốn anh chấp nhận mất.
 3. `docker compose up -d`. Lịch sử dry-run giữ nguyên trong `tradesv3.dryrun.sqlite`, lệnh thật ghi vào `tradesv3.sqlite`.
 4. Tin nhắn khởi động trên Telegram phải ghi rõ chế độ **live** (không còn dry-run).
 
